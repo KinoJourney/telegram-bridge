@@ -103,8 +103,8 @@ This creates the Task Scheduler task `Claude session hub` and starts it. The tas
 
 | To do this | Run |
 |---|---|
-| Update | `schtasks /End /TN "Claude session hub"`, `git pull`, `python -m pip install -r hub/requirements.txt`, `schtasks /Run /TN "Claude session hub"` |
-| Restart after a change in `.env` | `schtasks /End /TN "Claude session hub"`, then `schtasks /Run /TN "Claude session hub"` |
+| Update | `schtasks /Change /TN "Claude session hub" /DISABLE`, `schtasks /End /TN "Claude session hub"`, `git pull`, `python -m pip install -r hub/requirements.txt`, `schtasks /Change /TN "Claude session hub" /ENABLE`, `schtasks /Run /TN "Claude session hub"` |
+| Restart after a change in `.env` | `python hub/autostart.py restart` |
 | Pause | `schtasks /Change /TN "Claude session hub" /DISABLE`, then `schtasks /End /TN "Claude session hub"` |
 | Resume | `schtasks /Change /TN "Claude session hub" /ENABLE`, then `schtasks /Run /TN "Claude session hub"` |
 | Remove | `python hub/autostart.py remove` |

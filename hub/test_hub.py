@@ -505,6 +505,69 @@ class T(unittest.TestCase):
             self.assertEqual((texts.count("text"), texts.count("second"), h.st["outbox"]), (n, 1, []))
             self.assertEqual(str(texts).count("may be missing"), n)          # one notice, not a chain of them
 
+    def test_session_held_by_a_new_mcp_server(self):
+        """Claude Code starts no process until somebody decides about a new server of .mcp.json, and every --resume makes a copy."""
+        a, _ = self.two_hubs(("s",))
+        ln, keys, at = a.link("s", "n", topic=7), [], self.fake_time()
+        a.write("s", "OLD")
+        a.keys, a.landed = lambda s, t=None, esc=False: keys.append(t) or True, lambda *x: True
+        a.rows["s"].update(status=None, state="blocked")
+        a.job = lambda sid: {"mcpApprovalBlock": {"needs": "?"}, "needs": "approve 1 new project MCP server (proba)"}
+        a.sync()
+        self.assertFalse(a.push("s", ln, "next"))
+        for _ in range(9):
+            at[0] += 400
+            a.sync()
+        self.assertEqual((a.ran, ln["queue"], a.told().count("proba")), ([], ["next"], 1))
+        a.job = lambda sid: {}                               # decided on the computer or with the button
+        a.rows["s"].update(status="idle", state="done", pid=5)
+        a.sync()
+        self.assertEqual((a.ran, ln["queue"], keys), ([], [], ["next"]))
+
+    def test_topic_without_a_session_and_a_journal(self):
+        """Claude Code deletes old journals. `--resume` says "backgrounded" all the same, and the text would be lost."""
+        a, _ = self.two_hubs(("abcdef12",))
+        ln, new = a.link("abcdef12", "n", topic=7), []
+        a.rows.pop("abcdef12")
+        a.push("abcdef12", ln, "pay the bill")
+        self.assertEqual((a.ran, ln["queue"], a.told().count("pay the bill")), ([], [], 1))
+        a.new_session = lambda text, name, topic: new.append((text, topic)) or "x"
+        a.on_callback({"from": {"id": 1}, "data": "renew:7"})
+        self.assertEqual(new, [("pay the bill", 7)])
+
+    def test_shorter_journal_is_read_from_its_beginning(self):
+        a, _ = self.two_hubs(("s",))
+        ln = a.link("s", "n", topic=7, from_start=True)
+        a.write("s", "LONG " * 50)
+        a.pump("s", ln)
+        os.remove(a.path("s"))
+        a.write("s", "OLD")
+        a.write("s", "NEW", hub.stamp())
+        a.pump("s", ln)
+        a.pump("s", ln)
+        texts = [x["md"] for x in a.st["outbox"]]
+        self.assertEqual([texts.count(x) for x in ("OLD", "NEW")], [0, 1])
+
+    def test_session_outside_the_list_goes_on_under_its_id(self):
+        """`claude rm` leaves the journal. With new settings Claude Code makes no copy of such a session but continues it: the text is running already."""
+        sid = "abcdef12"
+        for text, first, typed in (("pay the bill", ["pay the bill"], []), ("! pay", [], ["! pay"])):
+            a, _ = self.two_hubs((sid,))
+            ln, keys, at = a.link(sid, "n", topic=7), [], self.fake_time()
+            a.write(sid, "OLD")
+            a.pump(sid, ln)
+            row, place = a.rows.pop(sid), ln["offset"]
+            a.start = lambda: a.rows.update({sid: dict(row, id=sid, pid=5)}) or "backgrounded · abcdef12"
+            a.keys, a.landed = lambda s, t=None, esc=False: keys.append(t) or True, lambda *x: True
+            ln["opts"]["effort"] = "max"
+            a.push(sid, ln, text)
+            for _ in range(5):
+                at[0] += 100
+                a.sync()
+            self.assertEqual(([x[-1] for x in a.ran if "--" in x], keys), (first, typed))
+            self.assertEqual((len(a.ran), ln["queue"], ln["opts"], a.st["replaced"], ln["offset"]), (1, [], {}, [], place))
+            self.assertNotIn("again", a.told())
+
     def fake_time(self):
         """hub.time with a clock that the test moves; sleep() moves it too."""
         at, real = [1000000.0], hub.time
@@ -2131,6 +2194,27 @@ class T(unittest.TestCase):
                 % os.path.dirname(os.path.abspath(hub.__file__)))
         p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, creationflags=0x4000)           # below normal, as a task
         self.assertEqual(p.stdout.split(), ["16384", "1", "True", "32", "2", "5"], p.stderr)
+
+    def test_no_console_is_left_behind(self):
+        """The hub runs under pythonw. There every Console left a conhost.exe until the hub ended."""
+        import subprocess
+        import sys
+        import tempfile
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.isfile(exe):
+            self.skipTest("no pythonw.exe")
+        code = ("import gc, os, subprocess, sys, time; sys.path.insert(0, %r); import conf, hub\n"
+                "ok, conf.program = conf.own_console(), lambda: os.environ['COMSPEC']\n"
+                "for _ in range(3):\n    with hub.Console('00000000') as c:\n        c.wait(lambda t: 'Windows' in t, 5)\n    del c; gc.collect()\n"
+                "time.sleep(2)\n"
+                "q = '@(Get-CimInstance Win32_Process -Filter \"ParentProcessId=%%d and Name=\\'conhost.exe\\'\").Count' %% os.getpid()\n"
+                "n = subprocess.run(['powershell', '-NoProfile', '-Command', q], capture_output=True, stdin=subprocess.DEVNULL, creationflags=0x08000000).stdout.decode()\n"
+                "open(sys.argv[1], 'w').write('%%s %%s' %% (ok, n.strip()))" % os.path.dirname(os.path.abspath(hub.__file__)))
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out.txt")
+            subprocess.run([exe, "-c", code, out], timeout=60)
+            with open(out) as f:
+                self.assertIn(f.read().split(), (["True", "0"], ["True", "1"]))          # 1: the only one, that of the hub itself
 
     def test_sound(self):
         h = self.owner_hub()

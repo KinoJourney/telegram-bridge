@@ -2,25 +2,31 @@
 """Start the hub without a window when you sign in to Windows.
 
     python hub/autostart.py install     register the task and start the hub (again after moving the folder)
+    python hub/autostart.py restart     stop the hub, start it again and check that it runs
     python hub/autostart.py remove      stop the hub and delete the task
 """
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from xml.sax.saxutils import escape
 
 import conf
 
 TASK = "Claude session hub"
 # The trigger repeats every 5 minutes: a running hub ignores it (IgnoreNew), a crashed one comes back.
+# The repeat of a LogonTrigger begins only at the next sign-in, so the TimeTrigger does the same from the moment of the installation.
 XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Telegram hub for Claude Code sessions</Description></RegistrationInfo>
   <Triggers><LogonTrigger>
     <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
     <Enabled>true</Enabled><UserId>{user}</UserId>
-  </LogonTrigger></Triggers>
+  </LogonTrigger><TimeTrigger>
+    <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+    <StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled>
+  </TimeTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -67,6 +73,23 @@ def install(t):
             "If the hub is already open in a terminal, close it: the task will start its own within 5 minutes.") % os.path.join(conf.BASE, "hub.log"))
 
 
+def restart(t):
+    schtasks("/End")
+    guard = conf.lock(wait=20)               # it is free when the old hub has really stopped
+    if not guard:
+        sys.exit(t("The old hub does not stop. Close its window if it is open in a terminal."))
+    guard.close()
+    if not schtasks("/Run"):
+        sys.exit(t("The task was not started. Turn autostart on: python hub/autostart.py install"))
+    for _ in range(40):
+        time.sleep(0.5)
+        probe = conf.lock()
+        if not probe:
+            return print(t("The hub runs again."))
+        probe.close()
+    sys.exit(t("The hub has not started. Log: %s") % os.path.join(conf.BASE, "hub.log"))
+
+
 def remove(t):
     schtasks("/End")
     if not schtasks("/Delete", "/F"):
@@ -77,7 +100,7 @@ def remove(t):
 if __name__ == "__main__":
     conf.utf8()
     t = conf.language(conf.BASE)
-    todo = {"install": install, "remove": remove}.get("".join(sys.argv[1:]))
+    todo = {"install": install, "restart": restart, "remove": remove}.get("".join(sys.argv[1:]))
     if not todo:
-        sys.exit(t("python hub/autostart.py install — turn autostart on\npython hub/autostart.py remove — turn it off"))
+        sys.exit(t("python hub/autostart.py install — turn autostart on\npython hub/autostart.py restart — restart the hub\npython hub/autostart.py remove — turn it off"))
     todo(t)

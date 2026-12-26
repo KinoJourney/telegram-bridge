@@ -1847,6 +1847,42 @@ class Hub(Groups):
                  self.t("⚠️ Could not read the answer to `/btw`."))
 
     # ---- permission prompt -------------------------------------------------------
+    def held(self, sid):
+        """Claude Code does not start this session: a new server of .mcp.json waits for a decision in the terminal. The text that it was given waits
+        inside Claude Code and runs by itself after the decision."""
+        return not (self.sessions.get(sid) or {}).get("pid") and bool(self.job(sid).get("mcpApprovalBlock"))
+
+    def watch_held(self, sid, ln):
+        """-> True while it is held; the owner is told once."""
+        if not self.held(sid):
+            ln.pop("held", None)
+            return False
+        if not ln.get("held"):
+            ln["held"] = True
+            self.say(None if self.group_of(ln["topic"]) else ln["topic"], self.t(
+                "❓ The session does not start: the project has a new MCP server, and Claude Code waits for your decision (%s). What you have already "
+                "sent will run by itself after it, do not send it again.\n\nTo connect the server, run `claude attach %s` on the computer. Without it the "
+                "sessions of this project can go on at once.") % (md(str(self.job(sid).get("needs") or "MCP")), sid[:8]),
+                     buttons=[[{"text": self.t("Go on without it"), "callback_data": "nomcp:%d" % ln["topic"]}]])
+        return True
+
+    def without_mcp(self, topic):
+        """Esc in the window of Claude Code: it rejects the new servers for this project, and the session starts."""
+        with self.lock:
+            sid, ln = self.by_topic(topic)
+            self.refresh()
+            if not sid or not self.held(sid):
+                return self.say(topic if ln else None, self.t("This request is out of date."), silent=True)
+            with self.console(sid, 60) as c:
+                if c.wait(lambda t: re.search(r"new MCP servers? found", t, re.I) and "esc to reject" in t, 15):
+                    c.press("\x1b")
+            for _ in range(10):
+                if self.alive(sid, 1):
+                    ln.pop("held", None)
+                    return self.say(ln["topic"], self.t("The session goes on without the new server."), silent=True)
+                time.sleep(0.5)
+            self.say(ln["topic"], self.t("⚠️ Could not find the button on the screen. Allow it on the computer: `claude attach %s`") % sid[:8], silent=True)
+
     def need(self, sid, row):
         """-> (what an open dialog asks for, key of exactly this request), (None, None) without a dialog."""
         what = row.get("waitingFor") if row.get("status") == "waiting" else None
@@ -3479,14 +3515,34 @@ class Hub(Groups):
             time.sleep(0.5)
         return False
 
+    def folder_of(self, sid):
+        """The folder of a session that is not in the list any more: its journal knows it."""
+        for raw in reversed(self.tail(sid)):
+            if b'"cwd"' in raw:
+                try:
+                    cwd = json.loads(raw).get("cwd")
+                except ValueError:
+                    continue
+                if cwd:
+                    return cwd
+        return None
+
     def deliver(self, sid, text):
         """-> True, False (try again) or UNSURE."""
         with self.lock:
             ln, row, ultra, own = self.st["links"][sid], self.refresh().get(sid) or {}, False, []
             ln["window"] = [text.split()[0], time.time()] if text.startswith("/") else None      # it may open a window, also later
             g = self.group_of(ln["topic"])
+            if not g and not self.transcript(sid):     # Claude Code deletes the journals that nobody has touched for 30 days
+                if not row:                  # --resume would answer "backgrounded", and the text would be lost
+                    return self.no_journal(ln, text)
+                if ln["offset"]:
+                    ln.update(offset=0, since=stamp())
+                    self.say(ln["topic"], self.t("⚠️ The journal of this session has been deleted. It starts anew and does not remember the earlier talk."))
             if g and not row.get("cwd"):
                 row = dict(row, name=ln["name"], cwd=self.group_cwd(str(self.st["places"][str(ln["topic"])]["chat"]), g))
+            if not row.get("cwd"):
+                row = dict(row, cwd=self.folder_of(sid))
             if (ln["opts"] or g and self.group_mislabelled(sid)) and not self.background_tasks(sid) and not is_busy(row) and not (
                     ln.get("lost") and row.get("pid")):      # a restart would lose the talk
                 if row.get("pid") and not self.halt(sid):
@@ -3558,6 +3614,25 @@ class Hub(Groups):
                 time.sleep(2)
             return False
 
+    def no_journal(self, ln, text):
+        """There is neither the session nor its journal: nothing to continue. The owner decides whether a new one starts in the same topic."""
+        ln["lost_text"] = text
+        self.say(ln["topic"], self.t("⚠️ The journal of this session has been deleted, so it cannot be continued. Your message is not delivered:\n\n%s")
+                 % quote(text, 600), buttons=None if text[:1] in ("!", "/") else [        # a new session would take a command for a task
+                     [{"text": self.t("Start a new session here"), "callback_data": "renew:%d" % ln["topic"]}]])
+        return UNSURE
+
+    def renew(self, topic):
+        with self.lock:
+            sid, ln = self.by_topic(topic)
+            text = (ln or {}).get("lost_text")
+            if not text or sid in self.refresh() or self.transcript(sid):
+                return self.say(topic, self.t("This request is out of date."), silent=True)
+            self.unlink_topic(topic)
+            if not self.new_session(text, ln["name"], topic) and not self.by_topic(topic)[0]:
+                self.st["links"][sid] = ln       # it did not start: the button works again
+                self.save()
+
     def after_typing(self, sid, ln, text, offset, g):
         if text.startswith("/"):
             time.sleep(1)
@@ -3597,6 +3672,10 @@ class Hub(Groups):
             dropped = False
             if texts:
                 ln["retry"] = None
+            if ln["queue"] and self.held(sid):           # every --resume would only make a copy
+                self.watch_held(sid, ln)
+                self.save()
+                return False
             while ln["queue"]:
                 if g and not self.group_next(sid, ln, g):
                     break                    # waits for the answer to the previous question
@@ -3681,10 +3760,19 @@ class Hub(Groups):
         ultra = self.keeps_ultra(sid, ln, flags)
         since = stamp()
         name = row.get("name") or ln["name"] or sid[:8]
-        before = set(self.sessions)
-        out = self.launch("--resume", self.talk_id(sid), "--bg", "-n", name, *flags, "--", text, cwd=row.get("cwd"))
+        before, bang = set(self.sessions), text.startswith("!") and not self.group_of(ln["topic"])       # the first text of a start goes to the model: a command is typed afterwards
+        out = self.launch("--resume", self.talk_id(sid), "--bg", "-n", name, *flags, *([] if bang else ["--", text]), cwd=row.get("cwd"))
         new = self.started(out, name, before)
-        if not new or new == sid:
+        if new == sid:                       # it was not in the list, so there is no copy: the same session goes on with the new settings
+            ln.update(opts={}, since=since, sent=ln["sent"] if bang else (ln["sent"] + [text])[-20:])
+            self.live.pop(sid, None)
+            self.save()
+            ultra and self.alive(sid) and self.ultra_again(ln)
+            if bang:
+                return self.alive(sid) and self.deliver(sid, text)
+            self.draft(sid, ln, force=True)
+            return True
+        if not new:
             self.log("copy failed", sid[:8], out[:300])
             if new or not spawned_id(out) and out != "TimeoutExpired":
                 return False
@@ -3697,7 +3785,7 @@ class Hub(Groups):
                     "" if g else self.t(" If the copy appears, you will find it in /chats.") if self.single else
                     self.t(" If the copy appears, it gets a topic of its own."), quote(text, 600)))
             return UNSURE
-        ln.update(opts={}, since=since, offset=0, sent=(ln["sent"] + [text])[-20:])
+        ln.update(opts={}, since=since, offset=0, sent=ln["sent"] if bang else (ln["sent"] + [text])[-20:])
         self.st["links"][new] = self.st["links"].pop(sid)
         self.others(sid, new, ln)
         self.st["known"] = sorted(set(self.st["known"]) | {new})
@@ -3708,7 +3796,7 @@ class Hub(Groups):
         self.draft(new, ln, force=True)
         self.retire(sid)
         ultra and self.ultra_again(ln)
-        return True
+        return True if not bang else self.alive(new) and self.deliver(new, text)
 
     def send_or_queue(self, topic, text, m):
         with self.lock:                      # the session is looked up here: it can move while a file is downloaded
@@ -4073,6 +4161,10 @@ class Hub(Groups):
             with self.lock:
                 note = self.on_question_button(*rest.split(":"))
             return self.say(int(rest.split(":")[0]), note, silent=True) if note else None
+        if act == "nomcp":
+            return self.without_mcp(int(rest))
+        if act == "renew":
+            return self.renew(int(rest))
         if act == "que":
             what, topic = rest.split(":")
             return self.on_queue_button(what, int(topic))
@@ -4322,6 +4414,8 @@ class Hub(Groups):
         ln["talk"] = talk
         path = self.transcript(sid)
         self.lost_journal(sid, ln)
+        if path and os.path.getsize(path) < ln["offset"]:    # another file under the same name: nothing old again, but not silent until it has grown
+            ln.update(offset=0, since=stamp(time.time() - 60))
         if not path or os.path.getsize(path) <= ln["offset"]:
             return
         with open(path, "rb") as f:
@@ -4455,6 +4549,10 @@ class Hub(Groups):
                     if ln["topic"] > 0:
                         self.later(("name", ln["topic"]), "editForumTopic", chat_id=self.owner,
                                    message_thread_id=ln["topic"], name=r["name"][:128])
+                if r.get("state") == "blocked" and self.watch_held(sid, ln):
+                    self.show_icon(ln, {"status": "waiting"})
+                    continue
+                ln.pop("held", None)
                 flows = self.watch_agents(sid, ln) if r.get("pid") and not self.quiet(ln["topic"]) else False
                 self.show_icon(ln, dict(r, status="busy") if flows and r.get("status") == "idle" else r)
                 if flows and r.get("status") == "idle":
@@ -4688,8 +4786,14 @@ def main():
     t = conf.language(BASE)
     guard = conf.lock()
     if not guard:
+        print(t("Another hub is still running, I wait for its end..."), flush=True)        # nothing under pythonw
+        guard = conf.lock(wait=15)
+    if not guard:
+        if os.path.isdir(BASE):              # under pythonw the log is the only trace
+            write_log(BASE, "not started: the hub is already running")
         sys.exit(t("The hub is already running."))
     conf.normal_priority()
+    conf.own_console() or write_log(BASE, "no console of its own: conhost.exe processes will pile up")
     try:
         bots = make_bots()
     except Exception as e:

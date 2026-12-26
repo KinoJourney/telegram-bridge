@@ -103,8 +103,8 @@ python hub/autostart.py install
 
 | Что сделать | Команды |
 |---|---|
-| Обновить | `schtasks /End /TN "Claude session hub"`, `git pull`, `python -m pip install -r hub/requirements.txt`, `schtasks /Run /TN "Claude session hub"` |
-| Перезапустить после правки `.env` | `schtasks /End /TN "Claude session hub"`, затем `schtasks /Run /TN "Claude session hub"` |
+| Обновить | `schtasks /Change /TN "Claude session hub" /DISABLE`, `schtasks /End /TN "Claude session hub"`, `git pull`, `python -m pip install -r hub/requirements.txt`, `schtasks /Change /TN "Claude session hub" /ENABLE`, `schtasks /Run /TN "Claude session hub"` |
+| Перезапустить после правки `.env` | `python hub/autostart.py restart` |
 | Приостановить | `schtasks /Change /TN "Claude session hub" /DISABLE`, затем `schtasks /End /TN "Claude session hub"` |
 | Возобновить | `schtasks /Change /TN "Claude session hub" /ENABLE`, затем `schtasks /Run /TN "Claude session hub"` |
 | Удалить | `python hub/autostart.py remove` |

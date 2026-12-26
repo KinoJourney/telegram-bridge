@@ -43,8 +43,8 @@ TEXTS = {
         "Если хаб уже открыт в терминале, закройте его: задача запустит свой в течение 5 минут.",
     "The task was not deleted.": "Задача не удалена.",
     "Autostart is removed, the hub is stopped. The settings are still in %s": "Автозапуск убран, хаб остановлен. Настройки остались в %s",
-    "python hub/autostart.py install — turn autostart on\npython hub/autostart.py remove — turn it off":
-        "python hub/autostart.py install — включить автозапуск\npython hub/autostart.py remove — убрать",
+    "python hub/autostart.py install — turn autostart on\npython hub/autostart.py restart — restart the hub\npython hub/autostart.py remove — turn it off":
+        "python hub/autostart.py install — включить автозапуск\npython hub/autostart.py restart — перезапустить хаб\npython hub/autostart.py remove — убрать",
     # ---- setup.py ----------------------------------------
     "Language": "Язык",
     " [y/n] ": " [д/н] ",
@@ -457,6 +457,19 @@ TEXTS = {
         "Сообщение передаю сейчас. Ещё ждёт настройка, которую ты выбрал раньше: **%s**. Для неё сессию надо перезапустить, а в ней идёт "
         "работа. Применю, когда сессия освободится.",
     "🕓 Could not deliver it now, I will try again myself.": "🕓 Сейчас передать не вышло, повторю сам.",
+    "⚠️ The journal of this session has been deleted. It starts anew and does not remember the earlier talk.":
+        "⚠️ Журнал этой сессии удалён. Она начинает заново и прежнего разговора не помнит.",
+    "⚠️ The journal of this session has been deleted, so it cannot be continued. Your message is not delivered:\n\n%s":
+        "⚠️ Журнал этой сессии удалён, продолжить её нельзя. Сообщение не передано:\n\n%s",
+    "Start a new session here": "Начать новую здесь",
+    "❓ The session does not start: the project has a new MCP server, and Claude Code waits for your decision (%s). What you have already "
+    "sent will run by itself after it, do not send it again.\n\nTo connect the server, run `claude attach %s` on the computer. Without it the "
+    "sessions of this project can go on at once.":
+        "❓ Сессия не запускается: в проекте новый сервер MCP, и Claude Code ждёт вашего решения (%s). Уже отправленное после этого выполнится "
+        "само, второй раз не посылайте.\n\nПодключить сервер можно на компьютере: `claude attach %s`. Без него сессии этого проекта могут "
+        "работать сразу.",
+    "Go on without it": "Продолжить без него",
+    "The session goes on without the new server.": "Сессия работает без нового сервера.",
     "\n\nThe message is not delivered, send it again.": "\n\nСообщение не передано, отправь его ещё раз.",
     "⚠️ The session has started, but it is not in the list. When it appears, connect it with %s.":
         "⚠️ Сессия запущена, но в списке её нет. Когда появится, подключи её через %s.",
@@ -719,5 +732,10 @@ TEXTS = {
     "%s: this token is already used by another bot of the hub.": "%s: этот токен уже занят другим ботом хаба.",
     "The bot is not started. %s": "Бот не запущен. %s",
     "⚠️ The bot %s is not started. %s": "⚠️ Бот %s не запущен. %s",
+    "Another hub is still running, I wait for its end...": "Ещё работает прежний хаб, жду его остановки...",
+    "The old hub does not stop. Close its window if it is open in a terminal.": "Прежний хаб не останавливается. Если он открыт в терминале, закройте его окно.",
+    "The task was not started. Turn autostart on: python hub/autostart.py install": "Задание не запустилось. Включите автозапуск: python hub/autostart.py install",
+    "The hub runs again.": "Хаб снова работает.",
+    "The hub has not started. Log: %s": "Хаб не запустился. Журнал: %s",
     "The hub is already running.": "Хаб уже запущен (session hub is already running).",
 }
