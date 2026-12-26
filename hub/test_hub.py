@@ -2216,6 +2216,84 @@ class T(unittest.TestCase):
             with open(out) as f:
                 self.assertIn(f.read().split(), (["True", "0"], ["True", "1"]))          # 1: the only one, that of the hub itself
 
+    def test_release_with_a_way_back(self):
+        """The hub runs from a folder of its own. A new release that does not run well gives its place back to the one before."""
+        import io
+        import release
+        import shutil
+        import tempfile
+        base, runs, why = tempfile.mkdtemp(), [], []
+        self.addCleanup(shutil.rmtree, base, True)
+        new = {"APP": os.path.join(base, "app"), "BEFORE": os.path.join(base, "app.before"), "NEW": os.path.join(base, "app.new"), "LOG": os.path.join(base, "hub.log"),
+               "tests": lambda folder: "", "start": lambda: runs.append(release.note(release.APP)), "works": lambda offset: why.pop(0) if why else None}
+        for k, v in new.items():
+            self.addCleanup(setattr, release, k, getattr(release, k))
+            setattr(release, k, v)
+        for where, k, v in ((release.conf, "BASE", base), (release.conf, "dot", lambda *a: os.path.join(base, *a)), (release.conf, "lock", lambda wait=0: io.BytesIO()),
+                            (release.autostart, "schtasks", lambda *a: tasks.append(a[-1]) or True), (hub.sys, "stdout", io.StringIO())):
+            self.addCleanup(setattr, where, k, getattr(where, k))
+            setattr(where, k, v)
+        tasks, commit = [], ["one"]
+
+        def copy():
+            os.mkdir(release.NEW)
+            with open(os.path.join(release.NEW, release.NOTE), "w") as f:
+                f.write(commit[0])
+        release.copy, old = copy, release.copy
+        self.addCleanup(setattr, release, "copy", old)
+        there = lambda: (release.note(release.APP), release.note(release.BEFORE))
+        release.release()                    # the first one: there is no release before
+        self.assertEqual((there(), tasks), (("one", None), ["/DISABLE", "/End", "/ENABLE"]))
+        commit[0] = "two"
+        release.release()
+        self.assertEqual(there(), ("two", "one"))
+        commit[0], why[:] = "bad", ["KeyError"]
+        with self.assertRaises(SystemExit) as e:
+            release.release()
+        self.assertEqual((there(), runs[-2:]), (("two", "bad"), ["bad", "two"]))              # by itself
+        self.assertIn("The release before runs again: two", str(e.exception))
+        release.tests = lambda folder: "FAIL: test_x"
+        with self.assertRaises(SystemExit) as e:
+            release.release()
+        self.assertIn("Nothing was changed", str(e.exception))
+        release.tests, commit[0] = lambda folder: "", "three"
+        release.release()
+        release.back()
+        self.assertEqual(there(), ("two", "three"))
+        real = release.move
+        self.addCleanup(setattr, release, "move", real)
+        release.move = lambda a, b: real(a, b) if (a, b) != (release.BEFORE, release.APP) else (_ for _ in ()).throw(PermissionError("in use"))
+        with self.assertRaises(SystemExit):
+            release.back()
+        self.assertEqual((there(), tasks[-1]), (("two", "three"), "/ENABLE"))                 # half a change is no change
+
+    def test_release_watches_the_log(self):
+        import release
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        log, clock, held = os.path.join(d, "hub.log"), [0.0], [False]
+        for where, k, v in ((release, "LOG", log), (release, "time", type("Time", (), {"time": lambda: clock[0], "sleep": lambda s: clock.__setitem__(0, clock[0] + s)})),
+                            (release.conf, "lock", lambda wait=0: None if held[0] else open(os.devnull))):
+            self.addCleanup(setattr, where, k, getattr(where, k))
+            setattr(where, k, v)
+
+        def works(text, holds=True):
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("2026-12-27 01:00:00 start cwd=OLD\n")
+            offset = os.path.getsize(log)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(text)
+            held[0] = holds
+            return release.works(offset)
+        begin = "2026-12-27 02:00:00 start cwd=C:/x mode=auto\n"
+        self.assertIsNone(works(begin + "tg ConnectionError\n" * 9 + "sync KeyError 'a'\n"))         # the network is not the fault of the release
+        self.assertIn("KeyError", works(begin + "sync KeyError 'a'\n" * 3))
+        self.assertIn("started 2 times", works(begin * 2))
+        self.assertIn("has ended", works(begin, False))
+        self.assertIn("not started: not started: no token", works("not started: no token\n", False))
+
     def test_sound(self):
         h = self.owner_hub()
         ln, out = h.st["links"]["s"], h.st["outbox"]

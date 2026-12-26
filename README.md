@@ -173,6 +173,16 @@ Claude Code. GitHub Actions runs them on Windows with Python 3.10 and 3.13.
 python hub/test_hub.py
 ```
 
+If you change the code on the computer where your own hub runs, put it into use with one command:
+
+```
+python hub/release.py
+```
+
+It runs all tests, copies the last commit to `app` next to the settings of the hub, restarts the hub from there and watches its log for half a minute.
+If the hub does not run well, the release before comes back by itself; `python hub/release.py back` does the same by hand. From then on the hub does not
+change while you edit the code or run `git pull`. Windows only.
+
 ## Repository
 
 - [hub/](hub/README.md): the service, with a full description of commands, settings and internals.

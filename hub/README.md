@@ -232,6 +232,7 @@ Files in `~/.claude/channels/session-hub/`:
 |---|---|
 | `.env` | Settings and the token |
 | `state.json`, `state.json.bak` | Connected sessions, messages on their way, questions of the digest with your answers; and the previous version. A damaged file is set aside as `state.json.bad-<time>` |
+| `app`, `app.before`, `state.json.release` | After `release.py`: the code that runs, the one before, and the state as it was at that moment |
 | `hub.log`, `hub.log.1` | Log, up to 2 MB, and its previous part |
 | `inbox/` | Received files, kept for 30 days |
 | `send/` | Requests of `send.py`, deleted after the answer |
