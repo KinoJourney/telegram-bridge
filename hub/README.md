@@ -17,6 +17,7 @@ see the [main page](../README.md).
 | `/window 250k` | Context size at which Claude Code compacts the talk: from `100k` to `1m`, or `auto`. For this session only |
 | `/sound` | Sound of notifications for this session or for all: `all`, `need` (only questions, permission requests and warnings) or `off` |
 | `/view` | What comes between the answers: `all`, `brief` or `answers`. In a topic for this session, in the general chat for all. See [How it behaves](#how-it-behaves) |
+| `/questions` | Questions of the sessions: `once` (buttons one time, under the question itself), `repeat` (with a reminder too) or `list` (only in the list). In a topic for this session, in the general chat for all. See [Digest](#digest) |
 | `/bypass`, `/bypass off` | Full access without questions, and back to `HUB_PERMISSION_MODE` |
 | `/rename name` | Rename the session. In the topics layout you can also rename the topic |
 | `/fork [text]` | New session with the same memory |
@@ -170,10 +171,19 @@ Many sessions ask you something, and the questions drown in their topics. Three 
   "✍️ My own answer" opens the input field, "🕓 Later" (tomorrow, in 3 or 7 days), "🗑 Remove". Or just write in the topic: that closes the
   question too. If an answer from a button has not left yet, it goes together with your words, before them; a command from a button does not run then.
 - **`/digest` is one list of all sessions that wait for you**, in a topic of its own. Every line says what the matter is and quotes the session,
-  and the question in the quote is a link to its topic, where it is the last message. What only you can do yourself, like paying a bill, stands below
+  and the question in the quote is a link to its topic. What only you can do yourself, like paying a bill, stands below
   the questions. The list
   keeps itself up to date in its place; `/digest` or "⬇️ Send the list again" brings it to the end of its topic. Topics of waiting sessions also
   get the icon ❓, even while a command or a workflow of the session still runs in the background.
+
+Where the questions stand is your choice, `/questions`:
+
+- `once` (at first): the buttons stand under the question in the message of the session, and the question does not come again.
+- `repeat`: a question that has moved up comes once more at the end of its topic, short and with its buttons, at most every half an hour.
+- `list`: the topics have no buttons. The questions stand in the list, and you answer there by number. Permission requests and the button "▶️ Run" stay in
+  the topics.
+
+A change works for the next questions: those that have come already keep their buttons.
 
 You can answer from the list as well, in one message: `1. yes; 2. I pay it myself; 5-7. later`, or every answer on a line of its own. Leave out
 the numbers that you do not want to answer now. The hub shows what goes where and sends it after you press the button. If your message has more

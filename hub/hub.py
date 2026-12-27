@@ -76,6 +76,10 @@ VIEWS = {"all": (N("📜 Everything"), N("every thought, step and letter between
          "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps.")),
          "answers": (N("💬 Only answers"), N("nothing comes between the answers, and the status line shows no thoughts."))}
 VIEW_WORDS = {"all": re.compile("вс[её]"), "brief": re.compile("коротко|кратко|short"), "answers": re.compile("ответы|только"), "same": re.compile("как")}
+ASKS = {"once": (N("❓ Once"), N("the buttons stand under the question in the message of the session, and it does not come again.")),
+        "repeat": (N("🔁 With a reminder"), N("a question that has moved up comes once more at the end of the topic, short and with its buttons.")),
+        "list": (N("📋 Only in the list"), N("the messages of the sessions have no buttons. All questions stand in the topic of the list, and you answer there by number."))}
+ASK_WORDS = {"once": re.compile("один|чат"), "repeat": re.compile("повтор(?:ять)?|напоминать"), "list": re.compile("сводка|список|только"), "same": re.compile("как")}       # the first word
 DISK_GB = (1, 5)          # warn when less is free
 RUN_S = 60                # a command from a button runs within this time or not at all
 STALE_S = 7200            # an answer that has not left for so long is asked about again: 47 sleeping sessions wake up in an hour and a half
@@ -1028,7 +1032,7 @@ class Hub(Groups):
         self.st, damaged = self.load()
         for key, val in (("offset", 0), ("known", None), ("links", {}), ("topic_names", {}), ("outbox", []), ("work", []),
                          ("defaults", {}), ("replaced", []), ("peers", {}), ("alerts", {}), ("places", {}), ("cur", None), ("msgs", {}),
-                         ("sound", "all"), ("view", "all")):
+                         ("sound", "all"), ("view", "all"), ("buttons", "once")):
             self.st.setdefault(key, val)
         self.digest_init()
         for ln in self.st["links"].values():
@@ -1386,20 +1390,48 @@ class Hub(Groups):
 
     def choose_view(self, topic, val=""):
         """/view: for the session of the topic, or for all sessions that have no setting of their own."""
-        sid, ln = self.by_topic(topic) if topic else (None, None)
+        sid, _ = self.by_topic(topic) if topic else (None, None)
         done = self.set_view(next((k for k, words in VIEW_WORDS.items() if words.fullmatch(val)), val), sid)
-        now, own = self.view_of(topic), bool(ln and ln.get("view"))
+        return self.choice(topic, done, "view", VIEWS, "vw", self.t("**What comes between the answers** %s\n\nNow: %s\n\n%s\n\nAnswers, questions, permission requests, "
+                                                                    "warnings, files and what you have asked for yourself always come."))
+
+    def choice(self, topic, done, key, table, act, text):
+        """A setting that every session can have for itself: what has been chosen, or the menu. key: its name in the state, table: value -> (name, what it does)"""
+        _, ln = self.by_topic(topic) if topic else (None, None)
+        now, own = (ln or {}).get(key) or self.st[key], bool(ln and ln.get(key))
         if done:
-            return self.say(topic, "%s — %s.\n\n%s" % (self.t(VIEWS[now][0]), self.t("for this session") if own else self.t("for all sessions"), self.t(VIEWS[now][1])),
+            return self.say(topic, "%s — %s.\n\n%s" % (self.t(table[now][0]), self.t("for this session") if own else self.t("for all sessions"), self.t(table[now][1])),
                             silent=True)
-        kb = [[{"text": ("✓ " if k == now and (own or not ln) else "") + self.t(v[0]), "callback_data": "vw:%d:%s" % (topic if ln else 0, k)}] for k, v in VIEWS.items()]
+        kb = [[{"text": ("✓ " if k == now and (own or not ln) else "") + self.t(v[0]), "callback_data": "%s:%d:%s" % (act, topic if ln else 0, k)}] for k, v in table.items()]
         if ln:
-            kb += [[{"text": ("" if own else "✓ ") + self.t("As for all sessions"), "callback_data": "vw:%d:same" % topic}],
-                   [{"text": self.t("Set for all sessions…"), "callback_data": "vw:0:menu"}]]
-        return self.say(topic, self.t("**What comes between the answers** %s\n\nNow: %s\n\n%s\n\nAnswers, questions, permission requests, warnings, files and what you "
-                                      "have asked for yourself always come.") % (
-            self.t("for this session") if ln else self.t("for all sessions"), self.t(VIEWS[now][0]),
-            "\n".join("- **%s**: %s" % (self.t(a), self.t(b)) for a, b in VIEWS.values())), buttons=kb, silent=True)
+            kb += [[{"text": ("" if own else "✓ ") + self.t("As for all sessions"), "callback_data": "%s:%d:same" % (act, topic)}],
+                   [{"text": self.t("Set for all sessions…"), "callback_data": "%s:0:menu" % act}]]
+        return self.say(topic, text % (self.t("for this session") if ln else self.t("for all sessions"), self.t(table[now][0]),
+                                       "\n".join("- **%s**: %s" % (self.t(a), self.t(b)) for a, b in table.values())), buttons=kb, silent=True)
+
+    def buttons_of(self, topic):
+        """One of ASKS: where a question of this session gets its buttons, and whether it comes again."""
+        return ((self.by_topic(topic)[1] if topic else None) or {}).get("buttons") or self.st["buttons"]
+
+    def set_buttons(self, val, sid=None):
+        """Like set_view(). The questions that stand there already keep their buttons: hundreds of edits would cost a ban."""
+        with self.lock:
+            links = self.st["links"]
+            if sid and sid not in links or val not in ASKS and not (sid and val == "same"):
+                return False
+            if val == "same":
+                links[sid].pop("buttons", None)
+            else:
+                (links[sid] if sid else self.st)["buttons"] = val
+            self.save()
+        return True
+
+    def choose_buttons(self, topic, val=""):
+        """/questions: for the session of the topic, or for all sessions that have no setting of their own."""
+        sid, _ = self.by_topic(topic) if topic else (None, None)
+        done = self.set_buttons(next((k for k, words in ASK_WORDS.items() if words.fullmatch(val)), val), sid)
+        return self.choice(topic, done, "buttons", ASKS, "qs", self.t("**Questions of the sessions** %s\n\nNow: %s\n\n%s\n\nPermission requests and the button for a command "
+                                                                      "always come to the topic of the session."))
 
     def show_steps(self, ln):
         """What the session has said on the way, as one folded message."""
@@ -2413,7 +2445,7 @@ class Hub(Groups):
         f = ln["final"] = {"id": str(entry.get("uuid")), "at": unix(entry.get("timestamp")) or time.time(), "msg": None, "text": question[-4500:],
                            "report": report[:2500]}
         self.say(topic, questions.mark(question) if asks else question, silent=sound != "all" and not (sound == "need" and asks), final=f["id"], of=f["id"],
-                 **({"at": time.time() + HOLD_S} if asks else {}))
+                 **({"at": time.time() + HOLD_S} if asks and (self.buttons_of(topic) != "list" or questions.commands(question)) else {}))
 
     def digest_box(self, key):
         """The message of this question if it has not left yet."""
@@ -2472,14 +2504,14 @@ class Hub(Groups):
         return False
 
     def digest_point(self, now):
-        """A link opens a topic at its end. If other messages stand there after the question, it is asked again: one line with its buttons, in a reply
-        that quotes the question. One in every pass of the loop, and for one question not often."""
+        """With "repeat", see ASKS. A link opens a topic at its end. If other messages stand there after the question, it is asked again: one line with its
+        buttons, in a reply that quotes the question. One in every pass of the loop, and for one question not often."""
         last, newest = {}, {x["topic"]: x for x in sorted((x for x in self.digest_waits() if not x.get("past")), key=lambda x: x["at"])}
         for msg, topic in self.st["msgs"].items():
             last[topic] = max(last.get(topic, 0), int(msg))
         for topic, x in newest.items():
             ln = self.by_topic(topic)[1] or {}
-            if (x["msg"] and last.get(topic, 0) > x["msg"] and not x["id"].startswith("w:") and not x.get("own") and ("read" not in x or x.get("failed"))
+            if (self.buttons_of(topic) == "repeat" and x["msg"] and last.get(topic, 0) > x["msg"] and not x["id"].startswith("w:") and not x.get("own") and ("read" not in x or x.get("failed"))
                     and now - (x.get("point") or 0) > 1800 and now - ln.get("said", now) > 60 and not self.digest_box(x["id"])):
                 x["point"] = now
                 self.say(topic, "%s ==%s==" % ("🛠" if x.get("kind") == "todo" else "❓", md(questions.short(x["needs"], 300))), silent=True, reply_to=x["msg"], point=x["id"], quote=x.get("quote"))
@@ -2710,8 +2742,9 @@ class Hub(Groups):
 
     def digest_buttons(self, x, tapped=False):
         """The buttons under the message in which the session asks. They come with it. Later they change only after a tap: an answer in words stands
-        in the topic anyway, and Telegram punishes too many edits. A tap on old buttons is told what has become of the question."""
-        box = self.digest_box(x["id"])
+        in the topic anyway, and Telegram punishes too many edits. A tap on old buttons is told what has become of the question. If the owner wants the
+        questions only in the list, only a command keeps its button here: a number cannot run it."""
+        box, plain = self.digest_box(x["id"]), self.buttons_of(x["topic"]) == "list" and not x.get("shown") and not x.get("pressed")
         if x.get("own") and x["state"] != "open":
             self.later(("own", x["own"]), "deleteMessage", chat_id=self.owner, message_id=x.pop("own"))
         if x["id"].startswith("w:") or not x["msg"] and not box:
@@ -2734,8 +2767,11 @@ class Hub(Groups):
             return                           # soon, with the suggested answers
         else:
             rows = [[key("▶️ " + self.t("Run: %s") % questions.ends(c[1:].strip(), 34), "r%d-%s" % (i, tag(c)), style="primary")] for i, c in enumerate(x.get("run") or [])]
-            rows += [[key(text, "o%d-%s" % (i, tag(text)), **({} if i or rows else {"style": "success"}))] for i, text in enumerate(x.get("options") or [])]
-            rows += [[key(self.t("✍️ My own answer"), "own")], [key(self.t("🕓 Later"), "late"), key(self.t("🗑 Remove"), "drop")]]
+            if not plain:
+                rows += [[key(text, "o%d-%s" % (i, tag(text)), **({} if i or rows else {"style": "success"}))] for i, text in enumerate(x.get("options") or [])]
+                rows += [[key(self.t("✍️ My own answer"), "own")], [key(self.t("🕓 Later"), "late"), key(self.t("🗑 Remove"), "drop")]]
+        if plain and (not rows or x["state"] != "open" or x["until"]):
+            return                           # nothing has been there and nothing comes: no edit
         if box:
             box["kb"] = rows
         old, x["shown"] = x.get("shown"), tag(json.dumps(rows))
@@ -2790,7 +2826,7 @@ class Hub(Groups):
         return ("not sent", why) if why else ("sent", "")
 
     def digest_page(self, answered=True):
-        """The text of the list. A line leads to the topic of the session, where the question is the last message, see digest_point()."""
+        """The text of the list. A line leads to the topic of the session."""
         now, by, going = time.time(), {}, {a["topic"]: a["at"] for a in self.st["asks"]["mail"]}
         for x in sorted(self.digest_waits(), key=lambda x: (x["id"].startswith("w:"), x["at"])):
             if x["at"] >= going.get(x["topic"], 0):          # see digest_older()
@@ -2801,7 +2837,8 @@ class Hub(Groups):
             tail.append(self.t("🕓 Postponed: %s") % " · ".join("[%s](%s) (%s)" % (
                 md(questions.short(self.topic_name(x["topic"]), 40)), url(x), time.strftime("%d.%m", time.localtime(x["until"]))) for x in late[:20]))
         if by:
-            tail.append(self.t("*Tap a question: it opens in its topic, with buttons under it. Or answer here: `%s`.*") % "; ".join(
+            tail.append((self.t("*Tap a question: it opens its topic. You answer here: `%s`.*") if self.st["buttons"] == "list" else
+                         self.t("*Tap a question: it opens in its topic, with buttons under it. Or answer here: `%s`.*")) % "; ".join(
                 "%s %s" % i for i in zip(sorted((xs[-1]["n"] for xs in by.values()), key=int), (self.t("yes"), self.t("no")))))
         passed = [x for x in self.st["asks"]["items"] if x["state"] == "closed" and x.get("passed")]
         if passed and answered:              # he has answered a newer question, the session does not know about it
@@ -4496,6 +4533,8 @@ class Hub(Groups):
             return self.choose_sound(topic, arg.lower())
         if cmd == "/view":
             return self.choose_view(topic, arg.lower())
+        if cmd == "/questions":
+            return self.choose_buttons(topic, arg.lower())
         if cmd in ("/rename", "/fork"):
             if not sid:
                 return self.say(topic, self.no_session())
@@ -4665,6 +4704,9 @@ class Hub(Groups):
         if act == "vw":
             topic, val = rest.split(":", 1)
             return self.choose_view(int(topic) or None, val)
+        if act == "qs":
+            topic, val = rest.split(":", 1)
+            return self.choose_buttons(int(topic) or None, val)
         if act == "snd":
             topic, val = rest.split(":", 1)
             return self.choose_sound(int(topic) or None, "" if val == "menu" else val)
@@ -5239,6 +5281,7 @@ class Hub(Groups):
             {"command": "window", "description": self.t("Context size: 250k, 1m…")},
             {"command": "sound", "description": self.t("Sound of notifications")},
             {"command": "view", "description": self.t("What comes between the answers")},
+            {"command": "questions", "description": self.t("Questions: where their buttons stand")},
             {"command": "rename", "description": self.t("Rename the session") if self.single else self.t("Rename the session and the topic")},
             {"command": "fork", "description": self.t("Continue with the same memory in a new session") if self.single else
              self.t("Continue with the same memory in a new topic")},

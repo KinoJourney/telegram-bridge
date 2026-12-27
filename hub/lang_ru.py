@@ -632,6 +632,19 @@ TEXTS = {
         "пока сессия работает, её мысль видна в живой строке. Перед ответом приходит одно свёрнутое сообщение со всеми шагами.",
     "nothing comes between the answers, and the status line shows no thoughts.": "между ответами не приходит ничего, и в живой строке мыслей нет.",
     "What comes between the answers": "Что приходит между ответами",
+    "❓ Once": "❓ Один раз",
+    "🔁 With a reminder": "🔁 С напоминанием",
+    "📋 Only in the list": "📋 Только в «Сводке»",
+    "the buttons stand under the question in the message of the session, and it does not come again.":
+        "кнопки стоят под вопросом в сообщении самого чата, и больше он не приходит.",
+    "a question that has moved up comes once more at the end of the topic, short and with its buttons.":
+        "если вопрос ушёл вверх, он придёт ещё раз внизу темы, коротко и с кнопками.",
+    "the messages of the sessions have no buttons. All questions stand in the topic of the list, and you answer there by number.":
+        "в чатах кнопок нет. Все вопросы стоят в теме «Сводка», отвечаешь там по номерам.",
+    "Questions: where their buttons stand": "Вопросы: где их кнопки и повторять ли",
+    "**Questions of the sessions** %s\n\nNow: %s\n\n%s\n\nPermission requests and the button for a command always come to the topic of the session.":
+        "**Вопросы чатов** %s\n\nСейчас: %s\n\n%s\n\nЗапросы разрешения и кнопка для команды приходят в тему чата всегда.",
+    "*Tap a question: it opens its topic. You answer here: `%s`.*": "*Нажми на вопрос, откроется его тема. Отвечай здесь: `%s`.*",
     "Steps: %d": "Шаги: %d",
     "**What comes between the answers** %s\n\nNow: %s\n\n%s\n\nAnswers, questions, permission requests, warnings, files and what you have asked for yourself always come.":
         "**Что приходит между ответами** %s\n\nСейчас: %s\n\n%s\n\nОтветы, вопросы, запросы разрешения, предупреждения, файлы и то, что ты сам попросил, приходят всегда.",

@@ -1755,8 +1755,9 @@ class T(unittest.TestCase):
         self.assertEqual(questions.texts([{"type": "paragraph", "text": "a"}, points]), ["a", [marked, " Yes."]])
 
     def test_buried_question_is_asked_again(self):
-        """The link opens the topic at its end, so the question has to stand there."""
+        """With "repeat", see /questions: the link opens the topic at its end, so the question has to stand there."""
         h = self.digest_hub(("alpha",))
+        h.set_buttons("repeat")
         h.final("alpha", "The report. " * 90 + "\n\nBoth files are there. Shall I take the red logo?", "Shall I take the red logo?")
         x, ln, count = h.item(1), h.st["links"]["alpha"], len(h.box)
         ln["said"] -= 100
@@ -1786,9 +1787,72 @@ class T(unittest.TestCase):
         h.settle()
         self.assertEqual((h.st["outbox"], h.box[max(h.box)][2]), ([], "x"))          # without the quote it still arrives
 
+    def test_a_question_comes_once(self):
+        """The owner has seen the same question five times in a topic. Now it comes in the message of the session and never again, if he has not chosen it."""
+        clock = self.fake_time()
+        h = self.digest_hub(("alpha", "beta"))
+        h.final("alpha", "Both files are there. Shall I take the red logo?", "Shall I take the red logo?")
+        self.assertEqual(h.keys(1), ["Yes, do it", "No, wait", "✍️ My own answer", "🕓 Later", "🗑 Remove"])
+        for i in range(4):
+            clock[0] += 3600
+            h.say(1000, "From the session beta: news %d" % i, silent=True)
+            h.turn(3)
+        self.assertEqual(sum("red logo" in v[2] for v in h.box.values() if v[1] == 1000), 1)
+        self.assertIn("red logo", h.page())
+        h.choose(1, "Yes, do it")            # its own buttons work as before
+        clock[0] += 60
+        h.turn(2)
+        self.assertEqual(h.got, [("alpha", "Yes, do it")])
+
+    def test_questions_only_in_the_list(self):
+        clock = self.fake_time()
+        h = self.digest_hub(("alpha", "beta"))
+        h.set_buttons("list")
+        edits = lambda: [m for m, p in self.calls if m == "editMessageReplyMarkup"]
+        h.show_answer(h.st["links"]["alpha"], "Shall I take the red logo?", {"uuid": "u", "timestamp": hub.stamp(clock[0])})
+        self.assertNotIn("at", h.st["outbox"][-1])           # no buttons to wait for
+        h.st["outbox"].clear()
+        h.final("alpha", "Both files are there. Shall I take the red logo?", "Shall I take the red logo?")
+        h.final("beta", "Shall I pay the bill?", "Shall I pay the bill?")
+        h.turn(3)
+        self.assertEqual(([v[3] for v in h.box.values() if v[1] in (1000, 1001)], edits()), ([[], []], []))
+        self.assertIn("You answer here", h.page())
+        self.assertNotIn("with buttons under it", h.page())
+        n = h.digest_open(1000)[0]["n"]
+        h.write("%s yes, the red one" % n)
+        h.press("dg:go:70")
+        h.turn(2)
+        self.assertEqual((h.got, edits()), ([("alpha", "yes, the red one")], []))
+        h.reply = dict(h.reply, run=[1], options=["Later"])
+        h.final("beta", "Run this line here: `! python check.py`", "run the line")
+        self.assertEqual(h.keys(int(h.digest_open(1001)[-1]["n"])), ["▶️ Run: python check.py"])           # a number cannot run it
+        h.set_buttons("once", "alpha")       # one session as before, the others not
+        h.reply = dict(h.reply, run=[], options=["Yes, do it"])
+        h.final("alpha", "Shall I send the letter?", "Shall I send the letter?")
+        self.assertEqual(h.keys(int(h.digest_open(1000)[-1]["n"]))[0], "Yes, do it")
+
+    def test_questions_menu(self):
+        h, ln = self.view_hub()
+        topic, tap = ln["topic"], lambda data: h.on_callback({"from": {"id": 1}, "data": data})
+        self.assertEqual(h.buttons_of(topic), "once")
+        for word, want in (("один раз", "once"), ("Повторять", "repeat"), ("сводка", "list"), ("только в сводке", "list"), ("once", "once")):
+            h.send(text="/questions " + word, thread=topic)
+            self.assertEqual((ln["buttons"], h.st["buttons"]), (want, "once"), word)
+        h.send(text="/questions", thread=topic)
+        x = h.st["outbox"][-1]
+        self.assertEqual([b["callback_data"] for row in x["kb"] for b in row], ["qs:%d:%s" % (topic, k) for k in ("once", "repeat", "list", "same")] + ["qs:0:menu"])
+        self.assertTrue(all(EN(t) in x["md"] for v in hub.ASKS.values() for t in v))
+        tap("qs:%d:same" % topic)
+        self.assertNotIn("buttons", ln)
+        tap("qs:0:list")
+        self.assertEqual((h.st["buttons"], h.buttons_of(topic)), ("list", "list"))
+        tap("qs:0:nonsense")
+        self.assertEqual(h.st["buttons"], "list")
+
     def test_an_older_question_does_not_come_up_as_new(self):
         clock = self.fake_time()
         h = self.digest_hub(("alpha",))
+        h.set_buttons("repeat")
         older = lambda: [v[2] for v in h.box.values() if v[1] == 1000 and v[2].startswith("❓") and "Shall I update the shop" in v[2]]
         ask = lambda text: h.final("alpha", text, text)
 
