@@ -73,8 +73,8 @@ GROUP_SESSION = N("⚠️ This is a session of a group: the members see its answ
 FORK = N(" · fork")        # at the end of a session name
 SOUNDS = {"all": N("🔔 Everything as usual"), "need": N("🔕 Only when I am needed"), "off": N("🔇 No sound at all")}
 VIEWS = {"all": (N("📜 Everything"), N("every thought, step and letter between sessions comes as a message of its own.")),
-         "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps and the letters of other "
-                                              "sessions.")),
+         "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps and its letters to "
+                                              "other sessions. A letter that it gets comes as a message.")),
          "answers": (N("💬 Only answers"), N("nothing comes between the answers, and the status line shows no thoughts."))}
 VIEW_WORDS = {"all": re.compile("вс[её]"), "brief": re.compile("коротко|кратко|short"), "answers": re.compile("ответы|только"), "same": re.compile("как")}
 ASKS = {"once": (N("❓ Once"), N("the buttons stand under the question in the message of the session, and it does not come again.")),
@@ -1453,7 +1453,7 @@ class Hub(Groups):
     def show_reason(self, sid, ln):
         """The session waits for him in the middle of its work: what it has said last explains the question, so it is not folded. With answers only
         these are the words right before the question, see pump()."""
-        if ln.get("steps") and not ln["steps"][-1].startswith("📨"):         # a letter explains nothing
+        if ln.get("steps") and not ln["steps"][-1].startswith("📤"):         # a letter explains nothing
             last = ln["steps"].pop()
             self.show_steps(ln)
             self.live.setdefault(sid, new_live()).pop("now", None)
@@ -5003,12 +5003,11 @@ class Hub(Groups):
                     if e[0] == "text":       # answers: only the last words, a question may follow
                         ln["steps"] = ((ln.get("steps") or [])[-99:] if view == "brief" else []) + [e[1]]
                     continue
-                if view != "all" and e[0] == "sent":
-                    continue                 # it stands in the topic of the other session
-                if view != "all" and e[0] == "peer":
-                    self.st["peers"] = dict(list(self.st["peers"].items())[-300:], **{e[2]: e[1]})
-                    if view == "brief":      # one of the steps: the answer says what has come of it
-                        ln["steps"] = (ln.get("steps") or [])[-99:] + ["📨 **%s**\n\n%s" % (md(e[1]), quote(e[-1], 1500, rich=True))]
+                if view == "brief" and e[0] == "sent":       # one of the steps: in the topic of the other session it is a message, see below
+                    ln["steps"] = (ln.get("steps") or [])[-99:] + ["📤 **%s**\n\n%s" % (md(self.st["peers"].get(e[1], e[1])), quote(e[-1], 1500, rich=True))]
+                    continue
+                if view == "answers" and e[0] in ("sent", "peer"):
+                    self.st["peers"].update({e[2]: e[1]} if e[0] == "peer" else {})
                     continue
                 if view == "all" or e[0] in ("user", "text"):
                     lv.pop("now", None)

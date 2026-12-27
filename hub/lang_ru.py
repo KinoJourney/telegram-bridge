@@ -628,8 +628,9 @@ TEXTS = {
     "🗂 In short": "🗂 Коротко",
     "💬 Only answers": "💬 Только ответы",
     "every thought, step and letter between sessions comes as a message of its own.": "каждая мысль, шаг и письмо между сессиями приходят отдельным сообщением.",
-    "while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps and the letters of other sessions.":
-        "пока чат работает, его мысль видна в живой строке. Перед ответом приходит одно свёрнутое сообщение: в нём все шаги и письма других чатов.",
+    "while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps and its letters to other sessions. A letter that it gets comes as a message.":
+        "пока чат работает, его мысль видна в живой строке. Перед ответом приходит одно свёрнутое сообщение: в нём все шаги и то, что чат сам написал другим чатам. "
+        "Письмо, которое чат получил, приходит обычным сообщением.",
     "nothing comes between the answers, and the status line shows no thoughts.": "между ответами не приходит ничего, и в живой строке мыслей нет.",
     "What comes between the answers": "Что приходит между ответами",
     "❓ Once": "❓ Один раз",

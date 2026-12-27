@@ -3051,13 +3051,14 @@ class T(unittest.TestCase):
                  {"type": "user", "message": {"content": "<bash-stdout>a file</bash-stdout><bash-stderr></bash-stderr>"}},
                  {"type": "system", "content": "<local-command-stdout>the context</local-command-stdout>"},
                  dict(self.part("stop_sequence", type="text", text="API Error: bad request"), isApiErrorMessage=True)]
-        for view, want in (("all", ["📨 From", "📤 To", "> 💻"]), ("brief", ["<details><summary>Steps: 1</summary>\n\n📨 **two**\n\n> a letter\n\n</details>", "> 💻"]), ("answers", [])):
+        for view, want in (("all", ["📨 From", "📤 To", "> 💻"]), ("brief", ["📨 From", "<details><summary>Steps: 1</summary>\n\n📤 **two**\n\n> a reply\n\n</details>", "> 💻"]), ("answers", [])):
             h, ln = self.view_hub()
             h.set_view(view)
             got = h.turn(*rows)
             self.assertEqual((len(got), [g.startswith(w) for g, w in zip(got, want)]), (len(want), [True] * len(want)), (view, got))
             self.assertEqual(h.st["peers"]["adr"], "two")
             self.assertNotIn("Artifact", str(got))           # a note for the model
+            self.assertEqual("> a letter" in str(got), view != "answers")
             ln["sent"] = ["! dir"]
             got = h.turn(*asked)
             self.assertEqual((len(got), "a file" in got[0], "the context" in got[1], "API Error" in got[2]), (3, True, True, True), view)
