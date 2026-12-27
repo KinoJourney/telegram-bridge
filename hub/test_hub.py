@@ -7,6 +7,86 @@ import lang
 from lang import EN
 
 
+class Terminal(hub.Console):
+    """Claude Code as the hub sees it through `claude attach`, without the program: the input box, a draft put aside with Ctrl+S, the queue of a busy
+    session, Esc, an open request, the journal. got: what the session has begun; silent: it has not said a word of its answer yet. slow: {key: seconds
+    until it works}, "" for the others; deaf: so many Enters do nothing; lost: the client is closed before a key works and takes it with it; whole: the journal has the texts
+    that "up" has taken out of the queue."""
+
+    def __init__(self, clock, row, path):
+        self.clock, self.row, self.path, self.now, self.aside, self.queue, self.got, self.coming = clock, row, path, "", "", [], [], []
+        self.silent, self.talk, self.allowed, self.slow, self.deaf, self.lost, self.whole = False, "hi", 0, {}, 0, False, True
+        self.p = type("P", (), {"write": lambda p, key: self.write(key)})()
+
+    __enter__, __exit__ = lambda self: self, lambda self, *a: self.lost and self.coming.clear()
+
+    def write(self, key):
+        self.coming.append((self.clock[0] + self.slow.get(key[:1], self.slow.get("", 0)), key))
+        self.run()
+
+    def run(self):
+        while self.coming and self.coming[0][0] <= self.clock[0]:
+            self.act(self.coming.pop(0)[1])
+
+    def note(self, **entry):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(hub.json.dumps(dict(entry, timestamp=hub.stamp(self.clock[0]))) + "\n")
+
+    def begin(self, text):
+        self.got.append(text)
+        self.row["status"] = "idle" if text[:1] == "/" else "busy"
+        self.note(type="user", message={"content": "<bash-input>%s</bash-input>" % text[1:] if text[:1] == "!" else
+                                        "<command-name>%s</command-name>\n<command-args></command-args>" % text if text[:1] == "/" else text})
+
+    def act(self, key):
+        status = self.row["status"]
+        if key == "\x1b":
+            self.row["status"] = "idle"
+            if status != "idle" and self.queue:                             # it begins at once
+                self.note(type="queue-operation", operation="dequeue")
+                self.begin(self.queue.pop(0))
+            elif status == "busy" and self.silent and not self.now:
+                self.now = self.got[-1]                                     # given back, so that it can be corrected
+        elif status == "waiting":
+            self.allowed += key == "\r"
+        elif key.startswith("\x1b[200~"):
+            self.now += key[6:-6]
+        elif key == "\x13":
+            self.now, self.aside = ("", self.now) if self.now else (self.aside, "")
+        elif key == "\x15":                                                 # the last line; a folded text is one word
+            self.now = "" if self.folded() else self.now[:max(self.now.rfind("\n") + 1, self.now[:1] == "!")]
+        elif key == "\x7f":
+            self.now = self.now[:-1]
+        elif key == "\x1b[A" and not self.now:
+            up = self.queue[-1:] if self.queue and self.queue[-1][0] == "!" else [x for x in self.queue if x[0] != "!"]
+            self.now = "\n".join(up) or "an old message from the history"
+            for text in up:
+                self.queue.remove(text)
+                self.note(type="queue-operation", operation="popAll", **{"content": text.removeprefix("! ")} if self.whole else {})
+        elif key == "\r" and self.now and self.deaf:
+            self.deaf -= 1
+        elif key == "\r" and self.now:
+            text, self.now = self.now, ""
+            if self.aside[:1] not in ("!", "/"):                            # the draft comes back after the message
+                self.now, self.aside = self.aside, ""
+            if status == "busy":
+                self.queue.append(text)
+                self.note(type="queue-operation", operation="enqueue", content=text.removeprefix("! "))
+            else:
+                self.begin(text)
+
+    def folded(self):
+        return self.now.count("\n") > 2
+
+    def text(self, own=False):
+        self.run()
+        if self.row["status"] == "waiting":
+            return "● %s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No" % self.talk
+        shown = "[Pasted text #1 +%d lines]" % self.now.count("\n") if self.folded() else self.now
+        hint = "Press up to edit queued messages" if self.queue and not shown and not own else ""
+        return "● %s\n%s\n%s\n%s" % (self.talk, "─" * 40, shown if shown[:1] == "!" else "❯ " + (shown or hint), "─" * 40)
+
+
 class T(unittest.TestCase):
     def test_readme_names_all_settings_and_commands(self):
         folder, code = os.path.dirname(os.path.abspath(hub.__file__)), ""
@@ -519,6 +599,8 @@ class T(unittest.TestCase):
             at[0] += 400
             a.sync()
         self.assertEqual((a.ran, ln["queue"], a.told().count("proba")), ([], ["next"], 1))
+        self.assertFalse(a.push("s", ln, "! echo a"))
+        self.assertEqual((ln["queue"], "I have not run this command" in a.told()), (["next"], True))             # a command never waits
         a.job = lambda sid: {}                               # decided on the computer or with the button
         a.rows["s"].update(status="idle", state="done", pid=5)
         a.sync()
@@ -886,6 +968,145 @@ class T(unittest.TestCase):
     def msg(n=5, thread=7, **k):
         return dict({"message_id": n, "chat": {"id": 1, "type": "private"}, "from": {"id": 1}, "message_thread_id": thread, "date": 1}, **k)
 
+    def typing_hub(self, status="busy"):
+        """A hub that really types: h.term is the pretended Claude Code of its session."""
+        at, h = self.fake_time(), self.real_hub()
+        rows, path = {"s": {"id": "s", "sessionId": "s", "name": "name", "pid": 5, "status": status}}, os.path.join(h.base, "t.jsonl")
+        open(path, "w").close()
+        h.at, h.term = at, Terminal(at, rows["s"], path)
+        h.refresh, h.transcript = lambda: h.term.run() or h.__dict__.update(sessions=rows) or rows, lambda sid: h.term.run() or path
+        h.console, h.fetch = lambda sid, rows=200: h.term, lambda fid, name: "/in/" + fid
+        h.send = lambda **k: h.process({"message": self.msg(**k)})
+        h.told = lambda: "\n".join(x["md"] for x in h.st["outbox"])
+        h.tap = lambda data: h.on_callback({"from": {"id": 1}, "data": data})
+        return h
+
+    def test_stop_takes_back_what_the_session_has_not_begun(self):
+        """Esc alone begins the next message of its queue at once."""
+        long = "Do this:\n" + "\n".join("%d. a step" % i for i in range(20))
+        for draft in ("", "a draft at the computer"):
+            h = self.typing_hub()
+            for text in ("! echo a", "a task", long):
+                h.send(text=text)
+            self.assertEqual((h.term.got, h.term.queue), ([], ["! echo a", "a task", long]))
+            h.term.now = draft
+            h.stop(7)
+            self.assertEqual((h.term.got, h.term.queue, h.term.row["status"], h.term.now, h.term.aside), ([], [], "idle", draft, ""))
+            self.assertIn("The session has not begun this yet, and it will not:\n\n> ! echo a\n> \n> a task\n> \n> Do this:", h.told())
+            h.term.now = ""
+            h.tap(h.st["outbox"][-1]["kb"][0][0]["callback_data"])
+            self.assertEqual((h.term.got, h.term.queue), (["! echo a"], ["a task\n\n" + long]))       # all of it, also what the screen has folded
+            h.tap("que:b:7")
+            self.assertIn("already empty", h.told())
+        h = self.typing_hub()
+        h.term.talk = "Press up to edit queued messages"                     # these words stand in the talk, and there is no queue
+        h.stop(7)
+        self.assertEqual((h.term.now, h.term.row["status"], "not begun" in h.told()), ("", "idle", False))
+        h = self.typing_hub("waiting")                       # behind an open request the queue is out of reach
+        h.term.now, h.term.queue = "a draft", ["one", "two"]
+        h.stop(7)
+        self.assertEqual((h.term.got, h.term.queue, h.term.row["status"], h.term.now, h.term.allowed), (["one"], [], "idle", "a draft", 0))
+        self.assertIn("> two", h.told())
+
+    def test_stop_gives_back_exactly_what_has_waited(self):
+        """Commands that had run long ago came back too and ran again with the button, and a text from the computer was gone without a word."""
+        lines = "another task\n\nline 2\nline 3\nline 4"
+        for whole in (True, False):          # with the journal and without it
+            h = self.typing_hub("idle")
+            h.term.whole, ln = whole, h.st["links"]["s"]
+            for text in ("/compact", "/context", "first task"):
+                h.send(text=text)
+                h.pump("s", ln)
+            self.assertEqual(ln["sent"], [])
+            ln["sent"] = ["/compact", "/context", "an old text"]             # an earlier version has kept them
+            h.send(text=lines)
+            h.stop(7)
+            self.assertIn("> another task", h.told())
+            self.assertEqual((h.term.queue, ln["sent"], "/compact" in h.told()), ([], ["/compact", "/context", "an old text"], False))
+            h.tap(h.st["outbox"][-1]["kb"][0][0]["callback_data"])
+            self.assertEqual(h.term.got[3:] + h.term.queue, [lines])
+        h = self.typing_hub()
+        h.send(text="check the context")
+        h.term.queue.append("typed at the computer: pay bill 17")
+        h.stop(7)
+        self.assertIn("> check the context\n> \n> typed at the computer: pay bill 17", h.told())
+        whole = h.popped("s", ["! echo a", "echo a"])        # the journal has the command without its sign
+        h.term.note(type="queue-operation", operation="popAll", content="echo a")
+        self.assertEqual(whole("!\xa0echo a"), ["! echo a"])
+        self.assertEqual(whole("!\xa0echo b"), ["! echo b"])                 # never as a text for the model
+        self.assertEqual(h.popped("s", ["a\nb", "1\n2\n3\n4", "4\n3\n2\n1"])("[Pasted text #7 +3 lines]"), ["4\n3\n2\n1"])
+
+    def test_every_stop_has_its_own_button(self):
+        h = self.typing_hub()
+        data = lambda: h.st["outbox"][-1]["kb"][0][0]["callback_data"]
+        h.send(text="one")
+        h.stop(7)
+        first = data()
+        h.stop(7)                            # pressed twice: nothing has waited any more
+        h.term.row["status"] = "busy"
+        h.send(text="two")
+        h.stop(7)
+        second = data()
+        h.tap(first)
+        self.assertEqual(h.term.got, ["one"])
+        h.tap(first)
+        self.assertIn("already empty", h.told())
+        h.tap(second)
+        self.assertEqual((h.term.got, h.term.queue), (["one"], ["two"]))
+
+    def test_stop_on_a_slow_computer(self):
+        """The hub did not wait for its own keys: the rest of the queue began, a line stayed in the input box, and a draft was taken for a text to delete."""
+        for lag in (0, 0.6, 1, 1.5, 3):
+            for queue in ([], ["task one"], ["pay bill 1\npay bill 2"], ["task one", "! echo two"]):
+                for draft in ("", "draft of a person"):
+                    h = self.typing_hub()
+                    for text in queue:
+                        h.send(text=text)
+                    h.term.now, h.term.slow, start = draft, {"": lag}, h.at[0]
+                    h.stop(7)
+                    self.assertLess(h.at[0] - start, 45)
+                    h.at[0] += 60
+                    h.term.run()
+                    self.assertEqual((h.term.got, h.term.queue, h.term.now or h.term.aside), ([], [], draft), (lag, queue))
+                    self.assertTrue(all("> " + x.split("\n")[0] in h.told() for x in queue))
+
+    def test_stop_before_the_first_word(self):
+        """Claude Code gives the message back into the input box, and the corrected one would stick to it."""
+        h = self.typing_hub("idle")
+        h.term.silent = True
+        h.send(text="delete the red list")
+        h.stop(7)
+        self.assertEqual((h.term.row["status"], h.term.now), ("idle", ""))
+        h.send(text="no, the blue one")
+        self.assertEqual(h.term.got, ["delete the red list", "no, the blue one"])
+
+    def test_stop_cancels_all_that_was_sent_before_it(self):
+        h = self.typing_hub("idle")
+        h.spawn = lambda fn, *a, **k: fn(*a, **k)
+        come = lambda n, **k: h.receive({"update_id": n, "message": self.msg(n, 7, **k)})
+        come(1, photo=[{"file_id": "p"}], caption="delete these")
+        come(2, voice={"file_id": "v"})
+        come(3, text="/compact")             # an order to the hub or a command stays
+        h.receive({"update_id": 4, "callback_query": {"id": "q", "from": {"id": 1}, "data": "dg:o0-1234:x", "message": self.msg(90)}})
+        come(5, text="/stop")
+        self.assertEqual([u["update_id"] for u in h.st["work"]], [3])
+        self.assertIn("Removed from the queue: 3", h.told())
+        h.st["work"].clear()
+
+        def fetch(fid, name):                # Stop comes while the file is on its way: once as a command, once from the button
+            h.receive({"update_id": 7, **h.press})
+            return "/in/" + fid
+        h.fetch = fetch
+        for press in ({"message": self.msg(7, text="/stop")}, {"stopped_message_generation": {"chat": {"id": 1}, "draft_id": 77}}):
+            h.drafts, h.press = {77: 7}, press
+            come(6, document={"file_id": "d"}, caption="pay this bill")
+            h.process(h.take())
+            self.assertEqual(h.term.got, [])
+            self.assertIn("because you have pressed Stop", h.st["outbox"].pop()["md"])
+        come(8, text="pay the other one")    # what he writes after it goes at once
+        h.process(h.take())
+        self.assertEqual(h.term.got, ["pay the other one"])
+
     def test_window(self):
         for s, want in (("250k", "250k"), ("250к", "250k"), ("300", "300k"), ("250000", "250k"), ("1m", "1m"), ("1кк", "1m"), ("1М", "1m"),
                         ("1000000", "1m"), ("99k", None), ("2m", None), ("0", None), ("", None), ("big", None)):
@@ -1117,17 +1338,54 @@ class T(unittest.TestCase):
         self.assertEqual(hub.input_text(box("one\n  two")), "one\ntwo")
         for screen in (box(""), "  ❯ 1. Yes\n    2. No", "❯ my question\n\nanswer", self.PLAN):
             self.assertEqual(hub.input_text(screen), "", screen)
-        for draft, left in (("", ""), ("draft of a person ", "draft of a person hello")):
-            c = hub.Console.__new__(hub.Console)
-            c.now = draft
+        h = self.typing_hub()
+        for draft in ("", "draft of a person", "! echo draft", "/effort max"):
+            for text in ("hello", "! echo a", "/compact"):
+                for free, status in ((False, "idle"), (True, "idle"), (True, "busy")):
+                    c = Terminal(h.at, {"status": status}, h.term.path)
+                    c.now = draft
+                    self.assertEqual(c.type(text, lambda: free), free)
+                    self.assertEqual((c.got + c.queue, c.now, c.aside), ([text] if free else [], draft, ""))         # alone, and the draft is there again
 
-            def write(p, s, c=c):
-                c.now = c.now + s[6:-6] if s.startswith("\x1b[200~") else "" if s == "\x15" else c.now
-                c.enter = s == "\r"
-            c.p = type("P", (), {"write": write})()
-            c.text, c.wait = lambda own=False: box(c.now), lambda test, sec: test(box(c.now))
-            self.assertFalse(c.type("hello", lambda: False))
-            self.assertEqual((c.now, c.enter), (left, False))
+    def test_answer_that_did_not_arrive_opens_the_question(self):
+        """It was typed and left no trace, the hub was stopped meanwhile, or the owner took it out of the queue: the list must not call it answered."""
+        def ask():
+            h = self.digest_hub(("shop",))
+            h.reply = {"kind": "question", "about": "", "options": ["Yes, today", "No, wait"]}
+            h.final("shop", "Shall I update the shop?", "Shall I update the shop?")
+            h.path = os.path.join(h.base, "t.jsonl")
+            open(h.path, "w").close()
+            h.transcript, h.keys_typed = lambda sid: h.path, []
+            h.push, h.deliver = (getattr(hub.Hub, n).__get__(h) for n in ("push", "deliver"))
+            h.background_tasks, h.draft, h.launch = lambda sid: 0, lambda *a, **k: None, lambda *a, **k: ""
+            h.keys, h.landed = lambda sid, text=None, esc=False: not h.keys_typed.append(text), lambda *a: False
+            return h
+        state = lambda h: (h.item(1)["state"], h.item(1)["answer"])
+        at, h = self.fake_time(), ask()
+        h.choose(1, "Yes, today")
+        at[0] += 11
+        h.turn(2)
+        self.assertEqual((h.keys_typed, state(h)), (["Yes, today"], ("open", "")))                # typed once, and not again by itself
+        self.assertTrue(any("I do not see it in the log" in v[2] for v in h.box.values()))
+        with open(h.path, "a", encoding="utf-8") as f:       # it comes later after all
+            f.write(hub.json.dumps({"type": "user", "timestamp": hub.stamp(at[0]), "message": {"content": "Yes, today"}}) + "\n")
+        hub.Hub.pump(h, "shop", h.st["links"]["shop"])
+        self.assertEqual(state(h), ("sent", "Yes, today"))
+        h = ask()
+        h.push = lambda *a: (_ for _ in ()).throw(SystemExit)
+        h.choose(1, "Yes, today")
+        at[0] += 11
+        self.assertRaises(SystemExit, h.digest_mail)
+        h.digest_resume()                    # the next start
+        self.assertEqual(state(h), ("open", ""))
+        h = ask()
+        h.deliver = lambda sid, text: False
+        h.choose(1, "Yes, today")
+        at[0] += 11
+        h.turn(2)
+        self.assertEqual(state(h), ("sent", "Yes, today"))           # it waits in the queue
+        h.on_queue_button("d", h.st["links"]["shop"]["topic"])
+        self.assertEqual(state(h), ("open", ""))
 
     def test_settings_come_before_the_message(self):
         h, done = self.owner_hub(), []
@@ -1407,7 +1665,10 @@ class T(unittest.TestCase):
         self.assertEqual((x["words"], x["note"], x["hot"]), ("Shall I order the disk for 5?", "disk almost full; waits for a decision", False))
         self.assertIsNone(ask("Done. Everything works.", None, "done", False))
         self.assertIsNone(ask("Hello! What shall we work on today?", "What shall we work on today?", "", True))
-        self.assertIsNone(ask("Why did it fail? The disk was full.", None, "", False))                  # a question that it answers itself
+        self.assertTrue(ask("Why did it fail? The disk was full.", None, "", False)["guess"])             # the small model says whether it asks the owner
+        self.assertTrue(ask("The old file can go: write «remove it» or скажите «удаляй».", None, "", False)["guess"])
+        for text in ("Bob asked «when will you pay?». I have answered.", "See `a?b` and https://a.b/?c=1", "The table:\n\n| a? | b |"):
+            self.assertIsNone(ask(text, None, "", False), text)
         self.assertTrue(ask("1. Send the letter? I recommend yes.\n2. Pay today?", None, "", False))             # not blocked, but the owner has to answer
         self.assertTrue(ask("Разрешаете до 22:00?", "Разрешаете до 22:00?", "", True)["hot"])
         x = ask("The list is ready. " * 8 + "Who goes there?", "Who goes there?", "подпись бессрочная; список готов", True)
@@ -1524,6 +1785,52 @@ class T(unittest.TestCase):
         self.net = lambda m, p: {"ok": False, "error_code": 400, "description": "QUOTE_TEXT_INVALID"} if "quote_rich_texts" in p.get("reply_parameters", {}) else net(m, p)
         h.settle()
         self.assertEqual((h.st["outbox"], h.box[max(h.box)][2]), ([], "x"))          # without the quote it still arrives
+
+    def test_an_older_question_does_not_come_up_as_new(self):
+        clock = self.fake_time()
+        h = self.digest_hub(("alpha",))
+        older = lambda: [v[2] for v in h.box.values() if v[1] == 1000 and v[2].startswith("❓") and "Shall I update the shop" in v[2]]
+        ask = lambda text: h.final("alpha", text, text)
+
+        def two():
+            for x in list(h.st["asks"]["items"]):
+                h.st["asks"]["items"].remove(x)
+            h.box.clear()
+            h.st["asks"].update(list=None, sum=None)
+            h.st["links"]["alpha"]["dropped"] = None
+            ask("Shall I update the shop tonight?")
+            clock[0] += 3600
+            ask("Which color for the logo?")
+            clock[0] += 600
+            return int(h.digest_open(1000)[-1]["n"])
+
+        def later(sec, step=30):
+            for _ in range(int(sec / step)):
+                clock[0] += step
+                h.turn()
+
+        h.choose(two(), "Yes, do it")        # the answer waits for ten seconds
+        later(30, 3)
+        self.assertEqual((older(), h.got[-1][1]), ([], "Yes, do it"))
+        n = two()
+        h.tap(n, "late")
+        h.tap(n, "in1")
+        later(300)
+        self.assertEqual((older(), h.digest_waits()[0]["words"]), ([], "Shall I update the shop tonight?"))         # it stays in the list
+        h.tap(two(), "drop")
+        later(hub.KEEP_S + 3600, 600)        # also when the list has forgotten the removed one
+        self.assertEqual((older(), len(h.st["asks"]["items"])), ([], 1))
+        n = two()
+        h.say(1000, "From the session beta: the prices are ready", silent=True)
+        later(300)
+        self.assertEqual((older(), h.item(n)["msg"]), ([], max(k for k, v in h.box.items() if v[1] == 1000)))         # the newest one does
+        two()
+        h.reply = {"kind": "none", "about": "", "options": []}
+        ask("The letter is with Bob, I wait for his answer.")                         # no question after all
+        for x in h.digest_open(1000)[1:]:
+            h.digest_close(x)
+        later(300)
+        self.assertEqual(len(older()), 1)    # nobody has seen a newer question: this one is asked again
 
     def test_answer_with_a_button(self):
         h = self.digest_hub()
@@ -1697,7 +2004,7 @@ class T(unittest.TestCase):
         h.final("alpha", "Pass on the seven messages by hand.", "Pass on the seven messages by hand")
         h.reply = {"kind": "none", "about": "", "options": []}
         h.final("beta", "The letter is with Bob, I wait for his answer.", "wait for the answer of Bob")
-        self.assertIn("**📋 Nobody waits for your answer**\n\n**🛠 Only you can do this: 1**\n\n**1\\. alpha**  \n*Seven messages were not delivered*\n\n> [Pass on the seven messages by hand](", h.page())
+        self.assertIn("**📋 Nobody waits for your answer**\n\n**🛠 Only you can do this: 1**\n\n**1\\. alpha**  \n*Seven messages were not delivered*\n\n> [Pass on the seven messages by hand.](", h.page())
         self.assertNotIn("beta", h.page().split("✅")[0])
         self.assertEqual(h.keys(1), ["Done", "✍️ My own answer", "🕓 Later", "🗑 Remove"])
         h.reply = {"kind": "question", "about": "The letter to Bob", "options": []}
@@ -1713,6 +2020,36 @@ class T(unittest.TestCase):
         h.write("1 done")
         h.press("dg:go:70")
         self.assertEqual(h.got, [("alpha", "done")])
+
+    def test_a_request_that_the_session_has_never_made(self):
+        """Claude Code words "needs" on its own. Once it was "write «send» in this chat and the letters go out", and the button for it was one tap away."""
+        import questions
+        h = self.digest_hub(("alpha",))
+        invented = "write «send» in this chat, and both letters go out"
+        h.reply = {"kind": "none", "about": "", "options": []}
+        h.final("alpha", "I have added two letters, both are in the list «Waiting for you». The first one is urgent, the second one can go later.", invented)
+        self.assertNotIn("«send»", h.asked[-1])              # the small model does not see it either
+        self.assertIn("The first one is urgent", h.asked[-1])
+        self.assertEqual(h.digest_open(), [])
+        h.reply = {"kind": "question", "about": "The shop", "options": ["Yes, tonight"]}
+        for n, text in ((2, "The new version is ready. Shall I update the shop tonight? I recommend yes."), (3, "Обновление готово. Ставить сегодня ночью? Советую да.")):
+            h.final("alpha", text, "write «go» here, then I update the shop")
+            x = h.item(n)
+            self.assertEqual((x["needs"], "«go»" in h.asked[-1]), (x["words"], False))
+            h.final("alpha", "Новых вопросов к вам нет.", invented)
+            self.assertEqual(len(h.digest_open()), 1)        # the older one still stands
+            asked = len(h.asked)
+            h.final("alpha", ("My three questions are withdrawn: I have put the decisions into the letters. No questions for you now. Nothing was sent." if n == 2 else
+                              "Три моих вопроса к вам снял: решения поставил в тексты писем. Вопросов к вам сейчас нет. Людям ничего не отправлено."), invented)
+            self.assertEqual((h.digest_open(), x["state"], len(h.asked)), ([], "closed", asked))         # and now it does not
+        needs = "Two questions: 1) update the shop tonight (yes/no)? 2) the color of the logo"
+        h.final("alpha", "The new version is ready.\n\n1. Shall I update the shop tonight? I recommend «yes».\n2. Which color for the logo?", needs)
+        self.assertEqual(h.digest_open()[0]["needs"], needs)                 # its words are those of the session, and it is shorter
+        for text in ("Сейчас вопросов к вам нет.", "Готово.\n\n**Вопросов к вам нет.**", "All is done. I have no open questions for you."):
+            self.assertTrue(questions.clear(text), text)
+        for text in ("Вопросов к вам по аренде нет.", "Срочных вопросов к вам нет.", "От вас ничего не нужно.", "Вопросов к вам нет, кроме прежнего.", "Вопросов к вам нет. Ставить ночью?", "No new questions for you.",
+                     "No questions about the shop."):
+            self.assertFalse(questions.clear(text), text)
 
     def test_own_answer(self):
         h = self.digest_hub(("alpha", "beta"))
@@ -1827,6 +2164,132 @@ class T(unittest.TestCase):
         self.assertEqual((h.got[-1][1], h.digest_open()), ("No, wait", []))
         self.assertIn("Nobody waits", h.page())              # what still matters the session asks again
 
+    def test_what_leaves_the_list_without_an_answer(self):
+        import json
+        clock = self.fake_time()
+
+        def start(*asks):
+            h = self.digest_hub(("alpha",))
+            h.path = os.path.join(h.base, "t%d.jsonl" % clock[0])
+            h.transcript, h.ln = lambda sid: h.path, h.st["links"]["alpha"]
+            h.ln.update(offset=0, since="")
+            for text, kind in asks:
+                h.reply = {"kind": kind, "about": "", "options": ["Done" if kind == "todo" else "Yes, do it"]}
+                clock[0] += 60
+                h.final("alpha", text, text)
+            clock[0] += 60
+            return h
+
+        def journal(h, text):
+            with open(h.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": hub.stamp(clock[0]), "message": {"content": text}}) + "\n")
+            h.pump("alpha", h.ln)
+            h.turn()
+        states = lambda h: "".join({"open": "o", "sent": "s", "closed": "p" if x.get("passed") else "c"}[x["state"]] for x in h.st["asks"]["items"])
+        bill, color, name = ("Pay the bill by Friday.", "todo"), ("Which color for the logo?", "question"), ("Who is on duty in January?", "question")
+        h = start(color)
+        h.tap(1, "late")
+        h.tap(1, "in3")
+        journal(h, "how much space is left?")
+        self.assertEqual(states(h), "o")                     # he wants to be reminded of it
+        h = start(bill, name, color)
+        h.choose(3, "Yes, do it")
+        clock[0] += 12
+        h.turn(2)
+        self.assertEqual(states(h), "ops")                   # what only he can do stays; the older question had no answer
+        self.assertIn("Taken off without an answer: 2\\. Who is on duty in January?", h.page())
+        self.assertNotIn("in the topic itself", h.page())
+        h.press("dg:back:" + h.item(2)["id"], h.st["asks"]["list"])
+        self.assertEqual((states(h), "Who is on duty" in h.page()), ("oos", True))
+        h = start(name, color)
+        h.on_message(dict(self.msg(90, 1000, text="Bob"), reply_to_message={"message_id": h.item(1)["msg"], "text": name[0]}))
+        journal(h, h.got[-1][1])
+        self.assertEqual(states(h), "co")                    # a reply answers its own question
+        h = start(("Shall I print them?", "question"), color, name)
+        for n in (1, 2):
+            h.choose(n, "Yes, do it")
+            clock[0] += 12
+            h.turn(2)
+        for _, text in list(h.got):
+            journal(h, text)                                 # the session reads both answers later
+        self.assertEqual(states(h), "sso")
+        journal(h, "Bob, and tell him today")
+        self.assertEqual(states(h), "ssc")
+        for words, want in (("", "sso"), ("\n\nAnd hurry", "ssc")):         # the session was out of reach: both go together, perhaps with his own words
+            h = start(("Shall I print them?", "question"), color, name)
+            h.push = lambda sid, ln, text: h.got.append((sid, text)) and False
+            for n in (1, 2):
+                h.choose(n, "Yes, do it")
+                clock[0] += 12
+                h.turn(2)
+            journal(h, "\n\n".join(text for _, text in h.got) + words)
+            self.assertEqual((states(h), h.ln["mailed"]), (want, []))
+        h = start(("Shall I print them?", "question"), color)
+        h.choose(1, "Yes, do it")
+        clock[0] += 12
+        h.turn(2)
+        h.rows["alpha"]["status"], text = "busy", h.got[-1][1]
+        h.keys = lambda sid, text_=None, esc=False, taken=None: taken.append(text) or h.rows["alpha"].update(status="idle") or True
+        h.stop(1000)
+        h.turn()
+        self.assertEqual(states(h), "oo")
+        h.press(next(b["callback_data"] for x in h.box.values() for row in x[3] for b in row if b["callback_data"].startswith("que:b:")))
+        self.assertEqual(h.got[-1][1], text)
+        journal(h, text)                     # passed on after all: still an answer to the first question, not to the last one
+        self.assertEqual(states(h), "so")
+        h = start(color)
+        h.tap(1, "own")
+        journal(h, "in blue")                # he has left the input field and has written as always
+        self.assertEqual((states(h), [x for x in h.box.values() if "Write your answer" in x[2]]), ("c", []))
+        h = start(name, color)
+        h.tap(1, "own")
+        journal(h, "in blue")
+        self.assertEqual(states(h), "oc")    # the older one is still waiting for its own answer
+        h = start(name)                      # he replies to it, and another question comes before the session reads the reply
+        h.rows["alpha"]["status"] = "busy"
+        h.on_message(dict(self.msg(90, 1000, text="Bob"), reply_to_message={"message_id": h.item(1)["msg"], "text": name[0]}))
+        h.show_answer(h.ln, color[0], {"uuid": "q2", "timestamp": hub.stamp(clock[0])})
+        clock[0] += 1
+        journal(h, h.got[-1][1])
+        h.show_answer(h.ln, "Bob is on the list.", {"uuid": "q3", "timestamp": hub.stamp(clock[0] + 30)})
+        h.turn(2)
+        self.assertEqual([(x["words"], x["state"]) for x in h.st["asks"]["items"]], [(name[0], "closed"), (color[0], "open")])
+        h = start(color)
+        h.ln["mailed"] = "An answer"         # of an earlier version
+        journal(h, "An answer")
+        self.assertEqual(h.ln["mailed"], [])
+        h = start(bill, name, color)         # a button and at once some words: they belong together
+        h.choose(3, "Yes, do it")
+        h.write("but not the green one", 91, thread=1000)
+        journal(h, h.got[-1][1])
+        self.assertEqual(states(h), "ops")
+        for reply, want in ((True, "os"), (False, "ps")):    # words about the question that has just been answered, or without a reply
+            h = start(name, color)
+            h.choose(2, "Yes, do it")
+            h.push = lambda sid, ln, text: h.got.append((sid, text)) or not reply and True             # reply: it waits in the queue at first
+            h.write("in blue", 92, thread=1000, **({"reply_to_message": {"message_id": h.item(2)["msg"], "text": color[0]}} if reply else {}))
+            self.assertEqual(states(h), want)
+            journal(h, h.got[-1][1])
+            self.assertEqual(states(h), "ps")                # it has arrived: now the older one is out of date
+        h = start(("Shall I print them?", "question"), color, name)
+        h.choose(2, "Yes, do it")
+        h.write("in blue", 93, thread=1000, reply_to_message={"message_id": h.item(2)["msg"], "text": color[0]})
+        journal(h, h.got[-1][1])
+        self.assertEqual(states(h), "pso")                   # his words belong to the question that he has replied to, the newer one has no answer
+        h = start(color)
+        h.rows["alpha"]["status"] = "waiting"
+        h.ask("alpha", h.ln, "tool-1", [{"question": "Big or small?", "options": [{"label": "Big"}]}])
+        h.turn(2)
+        h.answer("alpha", h.ln, "Big")
+        h.rows["alpha"]["status"] = "idle"
+        before = set(h.box)
+        journal(h, h.got[-1][1])             # a window with buttons is answered: the question in words is not
+        for _ in range(20):
+            clock[0] += 60
+            h.turn()
+        self.assertEqual(h.item(1)["state"], "open")
+        self.assertEqual([v[2] for k, v in h.box.items() if k not in before and v[2].startswith("❓")], [])          # and it does not come up as a new one
+
     def test_reminder_does_not_replace_the_question(self):
         h = self.digest_hub(("alpha",))
         h.final("alpha", "No new question, all is above.", "No new question, all is above.")
@@ -1868,6 +2331,71 @@ class T(unittest.TestCase):
         h.jobs["alpha"] = {"state": "blocked", "tempo": "blocked", "needs": "May I?", "updatedAt": hub.stamp(now + 3)}
         h.turn()
         self.assertEqual(len(h.digest_open()), 1)            # it goes on already
+
+    def test_question_before_the_last_sentence(self):
+        """Claude Code calls such a session "done" or "working". The small model says whether it asks the owner."""
+        h = self.digest_hub(("alpha",))
+        h.final("alpha", "Shall I update the shop tonight?", "Shall I update the shop tonight?")
+        h.reply, late, spawn = {"kind": "none", "about": "", "options": []}, [], h.spawn
+        h.spawn = lambda f, *a, **k: late.append((f, a))
+        h.final("alpha", "Shall I update the shop tonight? I have found it myself: no.", state="done")
+        self.assertEqual([x["words"] for x in h.digest_waits()], ["Shall I update the shop tonight?"])           # nobody knows yet whether it asks
+        (work, args), = late
+        work(*args)
+        h.turn()
+        self.assertEqual([(x["n"], x["state"]) for x in h.st["asks"]["items"]], [("1", "open")])                  # it does not: the real question is still there
+        self.assertNotIn("Answered", h.page())
+        h.spawn, h.reply = spawn, {"kind": "question", "about": "", "options": ["Yes, add it"]}
+        h.final("alpha", "The cards are ready. Shall I add the date too? The rest works.", state="done")
+        x = h.digest_waits()[-1]
+        self.assertEqual((x["words"], h.keys(int(x["n"]))[0]), ("Shall I add the date too? The rest works.", "Yes, add it"))
+        h.final("alpha", "One more hour. Shall I add the date too? I watch the import meanwhile.", state="working")
+        self.assertEqual([(y["n"], y["id"] != x["id"]) for y in h.digest_waits()][1:], [(x["n"], True)])          # repeated: the number stays
+        h.answers_model = "off"
+        h.final("alpha", "Which color for the logo? I go on with the rest.", state="working")
+        self.assertEqual(len(h.digest_waits()), 2)           # there is nobody to ask
+
+    def test_question_during_background_work(self):
+        """A command or a workflow in the background keeps the session "busy" for hours. Its question must not wait for the end of it."""
+        clock = self.fake_time()
+        h = self.digest_hub(("alpha",))
+        ln, row = h.st["links"]["alpha"], h.rows["alpha"]
+        h.icon_ids = {"💬": "1", "❓": "2", "⚡": "3"}
+        icon = lambda: (h.show_icon(ln, row), h.settle(), ln.get("shown"))[2]
+
+        def ask(text, uid, **job):
+            row["status"] = "busy"
+            h.show_answer(ln, text, {"uuid": uid, "timestamp": hub.stamp(clock[0])})
+            h.jobs["alpha"] = dict({"state": "blocked", "tempo": "blocked", "updatedAt": hub.stamp(clock[0] + 3)}, **job)
+            for _ in range(5):
+                clock[0] += 3
+                h.turn()
+        ask("Shall I delete the copies?", "a", needs="Shall I delete the copies?")
+        self.assertEqual(([x["words"] for x in h.digest_open()], h.keys(1)[0], icon()), (["Shall I delete the copies?"], "Yes, do it", "❓"))
+        ln["final"]["next"] = True           # the journal has lines of its next turn, the state is still the old one
+        self.assertEqual(icon(), "⚡")
+        h.digest_heard(1000, clock[0])
+        ask("Which color for the logo?", "b", tempo="active", needs=None)              # a workflow
+        self.assertEqual([x["words"] for x in h.digest_open()], ["Which color for the logo?"])
+        h.digest_heard(1000, clock[0])
+        ask("Shall I order the paper today?", "c", state="working", tempo="active")    # nothing was judged before the next answer
+        self.assertEqual(h.digest_open(), [])
+        ask("The prices are ready.", "d", state="working", tempo="active")
+        self.assertEqual([x["words"] for x in h.digest_open()], ["Shall I order the paper today?"])
+        h.digest_heard(1000, clock[0])
+        ask("Shall I call Bob?", "e", state="working", tempo="active")
+        h.digest_heard(1000, clock[0])                       # he has replied to it already
+        ask("Bob knows it.", "f", state="working", tempo="active")
+        self.assertEqual(h.digest_open(), [])
+        ask("Shall I call Ann?", "g1", state="working", tempo="active")
+        ask("Let me know, my question above still stands.", "g2", state="working", tempo="active")
+        ask("Ann is busy.", "g3", state="working", tempo="active")
+        self.assertEqual([x["words"] for x in h.digest_open()], ["Shall I call Ann?"])         # a reminder is no second question
+        h.digest_heard(1000, clock[0])
+        h.reply = {"kind": "none", "about": "", "options": []}
+        ask("Why did it fail? The disk was full.", "g", state="working", tempo="active")
+        ask("Done.", "i", state="working", tempo="active")
+        self.assertEqual(h.digest_open(), [])                # it has asked itself
 
     def test_windows_in_the_list(self):
         h = self.digest_hub(("alpha", "beta"))
@@ -2024,6 +2552,64 @@ class T(unittest.TestCase):
         self.assertEqual(len(h.got), 5)      # and now there is none
         turns(3)
         self.assertEqual(len(h.got), 6)      # two minutes later: no answer waits for ever
+
+    def test_words_after_an_answer_that_has_not_left(self):
+        """"Yes, delete it" with a button and at once "Stop, delete nothing": the last word must stay the last."""
+        at, h = self.fake_time(), self.digest_hub(("alpha",))
+        ask = lambda n: "Shall I delete the copies of shop %d?" % n
+        h.final("alpha", ask(1), ask(1))
+        h.choose(1, "Yes, do it")
+        at[0] += 3
+        h.write("Stop, delete nothing", 71, thread=1000)
+        at[0] += 60
+        h.turn(3)
+        self.assertEqual(len(h.got), 1)
+        self.assertRegex(h.got[0][1], r'^Answer to your question of [^(]+ \("Shall I delete the copies of shop 1\?"\): Yes, do it\n\nStop, delete nothing$')
+        self.assertEqual((h.st["asks"]["mail"], h.keys(1)), ([], ["✅ Yes, do it"]))
+        h.final("alpha", ask(2), ask(2))
+        h.rows["alpha"]["status"] = "waiting"                # answers by number wait for the permission, his words do not
+        h.write("2 yes")
+        h.press("dg:go:70", max(h.box))
+        h.write("but only after ten", 72, thread=1000)
+        self.assertRegex(h.got[-1][1], r'shop 2\?"\): yes\n\nbut only after ten$')
+        self.assertIn("✅ Sent.", " ".join(v[2] for v in h.box.values() if v[1] == 600))
+        self.assertIn("💬 yes", [v[2] for v in h.box.values() if v[1] == 1000])
+        h.rows["alpha"]["status"], h.reply = "idle", {"kind": "todo", "about": "", "options": [], "run": [1]}
+        h.final("alpha", "Put this in here: `! python a.py`", "run the line")
+        h.press(h.box[h.item(3)["msg"]][3][0][0]["callback_data"], h.item(3)["msg"])
+        h.write("do not run it yet", 73, thread=1000)
+        at[0] += 60
+        h.turn(3)
+        self.assertEqual((h.got[-1][1], h.item(3)["state"]), ("do not run it yet", "open"))
+        self.assertIn("I have not run this command, because you have written yourself", " ".join(v[2] for v in h.box.values()))
+
+    def test_answer_that_could_not_leave_for_hours(self):
+        at, h = self.fake_time(), self.digest_hub(("alpha", "beta", "gamma"))
+        for name in h.st["links"]:
+            h.final(name, "Shall I restart %s now?" % name, "Shall I restart %s now?" % name)
+        h.write("1-2 yes")
+        h.press("dg:no:70", max(h.box))
+        for n in (1, 2, 3):
+            h.digest_answer(h.item(n), "yes" if n < 3 else "! python a.py")
+        before = set(h.box)
+        at[0] += 13 * 3600                   # the computer was asleep, longer than the list keeps an answered question
+        h.turn(4)
+        new = [v for k, v in h.box.items() if k not in before and "more than two hours" in v[2]]
+        self.assertEqual((h.got, len(new), new[0][1], h.item(1)["state"]), ([], 1, 600, "open"))              # one question for all of them
+        self.assertIn("**1\\. alpha**  \nShall I restart alpha now?  \n→ **yes** · ", new[0][2])
+        self.assertIn("I have not run this command: too much time has passed", " ".join(v[2] for v in h.box.values()))
+        h.press(new[0][3][0][0]["callback_data"], max(k for k, v in h.box.items() if v is new[0]))
+        h.turn(2)
+        self.assertEqual([sid for sid, _ in h.got], ["alpha", "beta"])
+        self.assertRegex(h.got[0][1], r'^Answer to your question of .*restart alpha now\?"\): yes$')           # the session sees that it is late
+        h.final("gamma", "Shall I stop now?", "Shall I stop now?")
+        h.digest_answer(h.digest_open(1002)[-1], "yes")
+        at[0] += 3 * 3600
+        h.turn(2)
+        late = next(k for k, v in h.box.items() if v[1] == 1002 and "more than two hours" in v[2])
+        h.press(h.box[late][3][0][1]["callback_data"], late)
+        self.assertEqual((len(h.got), h.digest_open(1002)[-1]["state"]), (2, "open"))
+        self.assertIn("nothing was sent", h.box[late][2])
 
     def test_answers_after_a_crash_and_for_lost_sessions(self):
         h = self.digest_hub()
@@ -3163,13 +3749,116 @@ class T(unittest.TestCase):
         def console(shown):
             c = hub.Console.__new__(hub.Console)
             c.p = type("P", (), {"out": [], "write": lambda p, s: p.out.append(s)})()
-            c.text, c.wait = lambda own=False: shown, lambda test, sec: test(shown)
+            c.text, c.wait = lambda own=False: shown if "\r" not in c.p.out else box(""), lambda test, sec: test(c.text())
             return c
         for shown, free, want in ((box("1"), True, True), (box("1"), False, False), (dialog, True, False)):
             c = console(shown)
             c.p.out.clear()
             c.press = c.p.write
             self.assertEqual((c.type("1", lambda: free), "\r" in c.p.out), (want, want))
+
+    def test_lost_enter_is_noticed(self):
+        """The client of a busy computer was closed one second after Enter and took the key with it: the answer stayed in the input box."""
+        for text in ("yes", "yes, today", "! echo a"):
+            for status in ("idle", "busy"):
+                for slow, deaf in ((0, 0), (3, 0), (0, 1)):          # as always; Enter works some seconds later; the first one is lost
+                    h = self.typing_hub(status)
+                    h.term.slow, h.term.deaf, h.term.lost, start = {"\r": slow}, deaf, True, h.at[0]
+                    self.assertIs(h.push("s", h.st["links"]["s"], text), True)
+                    self.assertEqual((h.term.got + h.term.queue, h.term.now, h.told()), ([text], "", ""))
+                    self.assertLess(h.at[0] - start, 26 if deaf else 12)     # all sessions wait meanwhile
+                h = self.typing_hub(status)
+                ln, h.term.slow, h.term.lost = h.st["links"]["s"], {"\r": 99}, True
+                self.assertEqual(h.push("s", ln, text), hub.UNSURE)
+                self.assertEqual((h.term.got + h.term.queue, h.term.now, ln["queue"], ln["sent"]), ([], text, [], []))
+                self.assertIn("is not sent. Send it again", h.told())        # and never "I have sent the command"
+                self.assertIn(text, h.told())
+                h.term.slow = {}
+                h.push("s", ln, "and now?")
+                self.assertEqual((h.term.got + h.term.queue, h.term.now, ln.get("typing")), (["and now?"], "", None))         # the old one does not go with it
+        h = self.typing_hub("idle")
+        real, ln, h.term.slow = h.refresh, h.st["links"]["s"], {"\r": 17}
+
+        def refresh():                       # Enter has not worked yet, and just now the list of sessions does not answer
+            if any(key == "\r" for _, key in h.term.coming):
+                h.at[0] += 60
+                h.term.run()
+                raise hub.subprocess.TimeoutExpired("claude", 60)
+            return real()
+        h.refresh = refresh
+        self.assertIs(h.push("s", ln, "transfer 100 to Ann"), True)
+        self.assertEqual((h.term.got, ln["queue"]), (["transfer 100 to Ann"], []))                 # and not a second time
+        c = h.term
+        c.now, c.was = "yesterday I began", "yes"
+        self.assertTrue(c.left("yes", 1))                    # other words stand there now, and the same letters are in them
+        path = c.path
+        for line, want in (({"type": "assistant", "message": {"content": [{"type": "text", "text": "well yes, of course"}]}}, False),
+                           ({"type": "queue-operation", "operation": "enqueue", "content": "yes"}, True),
+                           ({"type": "user", "message": {"content": "yes"}}, True), ({"type": "user", "message": {"content": "yes, but later"}}, False)):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(hub.json.dumps(line) + "\n")
+            self.assertEqual(h.landed("s", "yes", 0, 1), want, line)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(hub.json.dumps({"type": "user", "message": {"content": "<b> is a tag, a\tb"}}) + "\n")
+        self.assertTrue(h.landed("s", "<b> is a tag, a    b", 0, 1))         # a tab becomes spaces on the way
+
+    def test_late_text_is_taken_away(self):
+        """The session was slow: the text came after the hub had given up, stayed in the input box and ran together with the next message."""
+        long = "\n".join("%d. a step" % i for i in range(20))
+        for text in ("hello there", "! echo a", "/effort ultracode", long):
+            for late in (9, 40):             # seconds until the text appears: while the hub waits for it, and long after that
+                h = self.typing_hub("idle")
+                ln, h.term.slow = h.st["links"]["s"], {"": late}
+                self.assertFalse(h.keys("s", text))
+                h.term.slow = {}
+                h.at[0] += 60
+                self.assertTrue(h.keys("s", "and now?"))
+                self.assertEqual((h.term.got, h.term.now, ln.get("typing")), (["and now?"], "", None), (text, late))
+            h = self.typing_hub("idle")
+            self.assertRaises(ZeroDivisionError, h.term.type, text, lambda: 1 / 0)            # the list of sessions did not answer
+            self.assertEqual((h.term.now, h.term.got), ("", []), text)
+            h.term.now, h.st["links"]["s"]["typing"] = text, text                             # the hub was stopped between the text and Enter
+            self.assertTrue(h.keys("s", "yes, today"))
+            self.assertEqual((h.term.got, h.term.now, h.st["links"]["s"].get("typing")), (["yes, today"], "", None))          # one message and not both
+        h = self.typing_hub("waiting")       # the box is covered by a request: nothing can come there, and all sessions wait
+        start = h.at[0]
+        self.assertFalse(h.keys("s", "hello"))
+        self.assertLess(h.at[0] - start, 9)
+        self.assertEqual((h.term.allowed, h.term.got), (0, []))
+
+    def test_stop_takes_the_answers_back(self):
+        """What Stop takes out of the queue of the session or finds in its input box is no answer any more: the question is open again."""
+        def start(**slow):
+            t, h = self.typing_hub("busy"), self.digest_hub(("shop",))
+            h.final("shop", "Shall I update the shop?", "Shall I update the shop?")
+            h.term, h.console, h.transcript, h.at = t.term, t.console, t.transcript, t.at
+            h.rows["shop"] = h.sessions["shop"] = h.term.row
+            h.shown, h.log = h.keys, lambda *a: None
+            h.push, h.deliver, h.keys = (getattr(hub.Hub, n).__get__(h) for n in ("push", "deliver", "keys"))
+            h.term.slow, h.term.lost = slow, True
+            h.choose(1, "Yes, do it")
+            h.at[0] += 11
+            h.turn()
+            return h
+        h = start()
+        self.assertEqual((h.term.queue, h.item(1)["state"], h.shown(1)), (["Yes, do it"], "sent", ["✅ Yes, do it"]))
+        h.stop(1000)
+        h.turn()
+        self.assertEqual((h.term.got, h.term.queue, h.item(1)["state"], h.shown(1)[0]), ([], [], "open", "Yes, do it"))
+        self.assertIn("Waiting for your answer: 1", h.page())
+        h.press("que:b:1000")                # after all: the question is closed as soon as the session has read it
+        h.pump("shop", h.st["links"]["shop"])
+        self.assertEqual((h.term.got, h.item(1)["state"], h.item(1)["answer"]), (["Yes, do it"], "sent", "Yes, do it"))
+        h = start(**{"\r": 99})
+        self.assertEqual((h.term.now, h.item(1)["state"]), ("Yes, do it", "open"))
+        self.assertIn("is not sent. Send it again", " ".join(v[2] for v in h.box.values()))
+        h.term.slow = {}
+        h.stop(1000)
+        self.assertEqual((h.term.now, h.term.got, h.term.row["status"]), ("", [], "idle"))
+        h.choose(1, "Yes, do it")
+        h.at[0] += 11
+        h.turn()
+        self.assertEqual((h.term.got, h.item(1)["state"]), (["Yes, do it"], "sent"))         # once and alone
 
     def test_grey_suggestion_is_no_draft(self):
         """Claude Code shows in the empty input box what the owner could say next."""
@@ -3185,6 +3874,43 @@ class T(unittest.TestCase):
         self.assertEqual((hub.input_text(c.text()), hub.input_text(c.text(True))), ("pay the bill", ""))
         c.stream.feed("\x1b[3;3Hyes, pay\x1b[K")
         self.assertEqual(hub.input_text(c.text(True)), "yes, pay")
+
+    def test_button_of_a_command_does_not_run_it_twice(self):
+        """Nobody knew about the text before it: the command stayed in the queue behind it, and its button was there again."""
+        at, h = self.fake_time(), self.digest_hub(("alpha",))
+        ln, h.ok, h.held, h.launch = h.st["links"]["alpha"], False, lambda sid: False, lambda *a, **k: ""
+        h.push, h.deliver = hub.Hub.push.__get__(h), lambda sid, text: h.got.append(text) or h.ok
+        h.reply = {"kind": "question", "about": "", "options": [], "run": [1]}
+        h.final("alpha", "Put this in here: `! python a.py`", "Run the command")
+        h.push("alpha", ln, "how much space?")
+        for h.ok in (hub.UNSURE, True):
+            h.choose(1, "▶️ Run: python a.py")
+            at[0] += 12
+            h.turn(2)
+            self.assertEqual(ln["queue"], [])
+        self.assertEqual(h.got, ["how much space?", "how much space?", "! python a.py"])
+
+    def test_no_question_without_the_small_model(self):
+        self.fake_time()
+        h = self.digest_hub(("alpha",))
+        h.answers_model = "off"
+        h.final("alpha", "Why did it fail? The disk was full.", state="done")
+        self.assertEqual(h.st["asks"]["items"], [])          # and not "answered" in the list
+
+    def test_answered_question_does_not_come_back_after_the_upgrade(self):
+        """An earlier version kept the last answer of a session with work in the background, also after the owner had replied in words."""
+        for told in (True, False):
+            at, h = self.fake_time(), self.digest_hub(("alpha",))
+            ln, path = h.st["links"]["alpha"], os.path.join(h.base, "t.jsonl")
+            h.transcript, ln["final"] = lambda sid: path, {"id": "old", "at": at[0], "msg": 5001, "text": "Shall I print them?", "report": ""}
+            with open(path, "w", encoding="utf-8") as f:
+                for sec, text in ((-9, "print the list"), (50, "yes, print them" if told else "<task-notification>done</task-notification>")):
+                    f.write(hub.json.dumps({"type": "user", "timestamp": hub.stamp(at[0] + sec), "message": {"content": text}}) + "\n")
+            ln["offset"] = os.path.getsize(path)
+            h.rows["alpha"]["status"], h.jobs["alpha"] = "busy", {"state": "blocked", "needs": "Shall I print them?", "updatedAt": hub.stamp(at[0] + 2)}
+            at[0] += 900
+            h.turn(3)
+            self.assertEqual(len(h.st["asks"]["items"]), 0 if told else 1)
 
     def test_command_for_the_shell_is_typed_once_or_never(self):
         """A line "! command" had failed on a screen without an older message, stayed in the input box and ran minutes later for a second time."""
@@ -3205,6 +3931,7 @@ class T(unittest.TestCase):
         self.assertTrue(c.clear())
         self.assertEqual(box, ["❯", ""])                     # nothing is left for the next Enter
         box[1], c.press = "a draft", lambda key: self.fail("Enter")
+        c.wait = lambda test, sec: bool(test(c.text()))      # Ctrl+S does not work here
         self.assertFalse(c.type(line, lambda: True))         # not together with what stands there
         self.assertEqual(box[1], "a draft")
 
@@ -3218,7 +3945,10 @@ class T(unittest.TestCase):
         h.push("s", ln, line)                # the text before it fails: the command does not wait behind it
         self.assertEqual(ln["queue"], ["first"])
         self.assertEqual(h.told().count("I have not run this command"), 2)
-        h.ok, h.got = True, []
+        ln["queue"], h.ok = ["first"], hub.UNSURE
+        self.assertEqual((h.push("s", ln, line), ln["queue"]), (hub.NOT_RUN, []))      # nobody knows about the text before it: hours could pass
+        self.assertEqual(h.told().count("I have not run this command"), 3)
+        ln["queue"], h.ok, h.got = ["first"], True, []
         h.push("s", ln, line, "last")
         self.assertEqual((h.got, ln["queue"]), (["first", line, "last"], []))                      # alone, it is no part of a text
 
@@ -3233,7 +3963,7 @@ class T(unittest.TestCase):
         self.assertEqual(done, [("--resume", "s", "--bg"), line])        # it wakes up first: as a first message it would be no command
         path = os.path.join(h.base, "t.jsonl")
         with open(path, "w", encoding="utf-8") as f:
-            f.write('{"content": "<bash-input> python -X utf8 D:/a/b.py yes</bash-input>"}')
+            f.write('{"type": "user", "message": {"content": "<bash-input> python -X utf8 D:/a/b.py yes</bash-input>"}}')
         h.transcript = lambda sid: path
         self.assertTrue(h.landed("s", line, 0))
 

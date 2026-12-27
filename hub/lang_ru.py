@@ -387,6 +387,7 @@ TEXTS = {
     "Done": "Готово",
     "Answers to your questions:\n": "Ответы на твои вопросы:\n",
     "🕓 The answer is not delivered yet, I will try again myself.": "🕓 Ответ пока не передался, повторю сам.",
+    "🕓 This could not leave for more than two hours, so I ask again. Send it now?": "🕓 Это не уходило больше двух часов, поэтому спрашиваю ещё раз. Отправить сейчас?",
     "This question is already closed.": "Этот вопрос уже закрыт.",
     "Nothing is selected.": "Ничего не выбрано.",
     "⚡ **Ultracode is on** in this session, without a restart. It will use many more tokens.":
@@ -417,6 +418,10 @@ TEXTS = {
         "⏳ Команду передал, ответ придёт, когда сессия её выполнит.",
     "⚠️ I typed the message into the session, but I do not see it in the log. Check it on the computer before you send it again.":
         "⚠️ Напечатал сообщение в сессию, но не вижу его в журнале. Проверь на компьютере, прежде чем повторять.",
+    "⚠️ The session did not take Enter: this stands in its input box and is not sent. Send it again, I take the old one away first. Or press "
+    "Enter there on the computer:\n\n%s":
+        "⚠️ Сессия не приняла Enter: это стоит в её строке ввода и не отправлено. Отправь ещё раз, прежнее я сначала сотру. Или нажми там Enter "
+        "на компьютере:\n\n%s",
     "⚠️ I started a copy of the session %s with the new settings, but it is not in the list. The message may already be running in it, so I will not "
     "send it again by myself.%s%s If nothing appears, send it again:\n\n%s":
         "⚠️ Запустил копию сессии %s с новыми настройками, но в списке её нет. Возможно, сообщение в ней уже выполняется, поэтому сам я его не "
@@ -433,6 +438,7 @@ TEXTS = {
     "Remove from the queue": "Снять с очереди",
     "The queue is already empty.": "Очередь уже пуста.",
     "Removed from the queue: %d.": "Снял с очереди: %d.",
+    "✋ I have not run this command, because you have written yourself:\n\n%s": "✋ Эту команду я не запустил, потому что ты написал сам:\n\n%s",
     "Delivered.": "Передал.",
     "⚠️ Little space left on the disk %s: **%.1f GB**. If it runs out, sessions and the bot cannot save their work.":
         "⚠️ На диске %s мало места: **%.1f ГБ**. Если оно кончится, сессии и бот не смогут сохранять работу.",
@@ -537,6 +543,8 @@ TEXTS = {
     "in the topic itself": "в самом чате",
     "…and %d more. They come up when you have answered these.": "…и ещё %d. Появятся здесь, когда ответишь на эти.",
     "✅ Answered: %d": "✅ Отвечено: %d",
+    "↩️ Taken off without an answer: %s": "↩️ Снято без ответа: %s",
+    "↩️ Put back %s": "↩️ Вернуть %s",
     "🕓 While Telegram took no messages from the bot: %d": "🕓 Пока Telegram не принимал сообщения от бота: %d",
     "⏳ Telegram takes no messages from the bot until %s. The sessions work, nothing is lost.":
         "⏳ Telegram не принимает сообщения от бота до %s. Сессии работают, ничего не потеряно.",
@@ -571,6 +579,10 @@ TEXTS = {
     "⚠️ The turn did not stop, try again.": "⚠️ Ход не прервался, попробуй ещё раз.",
     "⏹ Stopped. Timers and background tasks are not touched, you can go on.": "⏹ Прервал. Таймеры и фоновые задачи не тронуты, пиши дальше.",
     " Removed from the queue: %d.": " Снято с очереди: %d.",
+    "\n\nThe session has not begun this yet, and it will not:\n\n%s": "\n\nЭто сессия ещё не начала и уже не начнёт:\n\n%s",
+    "Pass it on after all": "Всё-таки передать",
+    "✋ I have not passed this on, because you have pressed Stop. Send it again if it is still needed.":
+        "✋ Это я не передал, потому что ты нажал «Стоп». Если оно ещё нужно, отправь его снова.",
     "%dk": "%dк",
     "**Sessions: %d** (📌 — %s, 👥 — session of a group)\n\n| Session | State | Project | Model | Context |\n|---|---|---|---|---|\n%s":
         "**Сессии: %d** (📌 — %s, 👥 — сессия группы)\n\n| Сессия | Состояние | Проект | Модель | Контекст |\n|---|---|---|---|---|\n%s",

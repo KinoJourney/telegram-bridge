@@ -25,7 +25,7 @@ see the [main page](../README.md).
 | `/usage` (or `/cost`) | Plan limits. Warnings at 80% and 95% come by themselves, as does a warning when a disk has less than 5 GB left |
 | `/icon` | Topics layout: your own icon of the topic. ⚡ (working) and ❓ (waiting for you) appear automatically |
 | `/groups` | Groups and their settings |
-| `/stop` | Stop the current turn, like Esc, and clear the queue of the session |
+| `/stop` | Stop the current turn, like Esc, and cancel what the session has not begun |
 | `/unlink` | Disconnect the session from the chat. The session goes on |
 | `/help` | Short help |
 
@@ -42,6 +42,8 @@ types it once. If that does not work, it says so and never repeats it by itself:
 - **Permission requests** offer: allow once, deny, full access until cancelled. The buttons act only on the request that is
   shown and disappear when it is closed.
 - **Progress.** The status line shows tools, subagents and workflow phases. Thinking summaries (💭) arrive without sound.
+- **Stop** cancels everything that you have sent before it and the session has not begun: texts, files, answers from buttons. The bot shows what
+  already waited inside the session, also what was typed there on the computer, with a button to pass it on after all.
 - **Messages between sessions** are shown in both topics with a link to the other one.
 - **Replies and quotes** are passed to the session as context. A forwarded text is marked as someone else's and is never
   treated as a command. An album, or a long text split by Telegram, arrives as one message.
@@ -156,21 +158,24 @@ Many sessions ask you something, and the questions drown in their topics. Three 
   install it tonight" and "Not before Monday". The message waits some seconds for them and comes with its buttons. A button sends the text that
   stands on it, after 10 seconds: a second tap within this time cancels it. Under them:
   "✍️ My own answer" opens the input field, "🕓 Later" (tomorrow, in 3 or 7 days), "🗑 Remove". Or just write in the topic: that closes the
-  question too.
+  question too. If an answer from a button has not left yet, it goes together with your words, before them; a command from a button does not run then.
 - **`/digest` is one list of all sessions that wait for you**, in a topic of its own. Every line says what the matter is and quotes the session,
   and the question in the quote is a link to its topic, where it is the last message. What only you can do yourself, like paying a bill, stands below
   the questions. The list
   keeps itself up to date in its place; `/digest` or "⬇️ Send the list again" brings it to the end of its topic. Topics of waiting sessions also
-  get the icon ❓.
+  get the icon ❓, even while a command or a workflow of the session still runs in the background.
 
 You can answer from the list as well, in one message: `1. yes; 2. I pay it myself; 5-7. later`, or every answer on a line of its own. Leave out
 the numbers that you do not want to answer now. The hub shows what goes where and sends it after you press the button. If your message has more
 than one reading, it asks. No agent reads this topic, only the hub: it understands numbers and buttons. In the topic of the session your answer
 then stands as a reply that quotes the question.
 
-When you answer the newest question of a session, its older ones leave the list: a session repeats what it still needs.
+When you answer the newest question of a session, its older ones leave the list: a session repeats what it still needs. They stand below as "Taken off
+without an answer", with buttons that put them back. What you have postponed and what only you can do yourself stays in the list, and a reply to one
+question answers only that one. If the session has not taken your answer, or you take it back, the question stays in the list, with its buttons.
 
 Sleeping sessions wake up one after another, more of them at a time while there is free memory. If a session waits for a permission, your answer waits too: a text would refuse the request.
+An answer that could not leave for two hours is not sent by itself any more, the hub asks you first.
 
 If a session asks you to run a line such as `! python install.py yes`, the question gets the button "▶️ Run". The command comes word for word from the
 message, where you can read all of it, and runs in the session after 10 seconds, once. Read it first: it has all your rights. If the session waits for a
@@ -182,8 +187,9 @@ that does not start a new session, the hub asks who it is for.
 
 Which sessions wait is decided by Claude Code itself: the same state that `claude agents` shows. The small model reads only the last message of a
 session that waits, without tools and without your settings, and writes the reminder and the answers: about 3,000 tokens of Haiku for a question,
-which count towards your limits. `HUB_ANSWERS_MODEL=off` turns it off, the other buttons stay. A session that ends with "Shall I …? I recommend yes" is listed too. What the list does not see: sessions
-without a topic, sessions of groups, and questions in the middle of an answer after which a session went on by itself.
+which count towards your limits. `HUB_ANSWERS_MODEL=off` turns it off, the other buttons stay. A session that ends with "Shall I …? I recommend yes" is listed too. If a question
+stands before the last sentence, or the session went on at once, the small model says whether it asks you; without this model the list does not see such
+questions. It never sees sessions without a topic and sessions of groups.
 
 Any session can show you the list. `python hub/send.py --install-skill` teaches them: tell a session "send me the digest". `python
 hub/send.py --digest --print` prints it with the links.

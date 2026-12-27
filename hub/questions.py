@@ -10,13 +10,18 @@ ADVICE = re.compile(r"\b(?:рекоменд|совету)|\bi(?: would|.d)? (?:r
 SOON = re.compile(r"\bсрочн|\bсегодня\b|\bдо \d{1,2}[:.]\d\d|\bдо (?:конца дня|вечера|ночи|утра)\b|\burgent|\basap\b|\btoday\b|\btonight\b", re.I)
 IDLE = re.compile(r"\W*(?:чем (?:займ|могу|помочь)|что (?:делаем|сделать|дальше)|how can i help|what (?:would you like|shall we|can i|should we work))", re.I)
 WAITS = re.compile(r"needs input|\bжд(?:у|ём|ут|ёт|ет) (?:от )?(?:ваш|вас|тво|теб)|\bжд(?:у|ём) (?:\w+ ){0,2}(?:слов|ответ|решени|[«\"]?да\b)|\bнуж(?:ен|на|но|ны) (?:\w+ ){0,2}(?:от (?:вас|тебя)|ваш|тво)|\bза (?:вами|тобой)\b|"
-                   r"(?:^|[.!?:*] ?)от (?:вас|тебя)\b|\bбез (?:вашего|твоего) |\bвопрос\w* к (?:вам|тебе)\b|\b(?:напишите?|скажите?|ответ[ьи]т?е?) мне\b|"
+                   r"(?:^|[.!?:*] ?)от (?:вас|тебя)\b|\bбез (?:вашего|твоего) |\bвопрос\w* к (?:вам|тебе)\b|\b(?:напишите?|скажите?|ответ[ьи]т?е?) (?:мне\b|(?:просто |одно слово:? |словом )?[«\"“])|"
                    r"(?:^|[.!?:*] ?)(?:решите?|подтвердите?|выберите?|разрешите)\b|waiting for you|\bi need (?:your|you to)|\blet me know\b|\btell me\b|"
                    r"\b(?:совету|рекоменду)\w+ [«\"]?да\b|\bi (?:recommend|suggest|advise) [\"“]?yes\b|\bplease (?:confirm|decide|choose|approve)|\byour (?:decision|approval|call)\b", re.I | re.M)
 TITLE = re.compile(r"\W*(?:[^\n]{0,40}\bвопрос|(?:что )?нужн\w+ (?:\w+ ){0,2}(?:от )?(?:вас|тебя|ваш|тво)|(?:от )?(?:вас|тебя)[^\n.:]{0,30} нужн|жд[уёеа]\w* (?:от )?(?:ваш|вас|тво|теб)|"
                    r"(?:что )?(?:остал\w+ )?за (?:вами|тобой)|[^\n]{0,40}\bquestions?\b|(?:needed|what i need) from you|i need (?:your|you to)|waiting for you)", re.I)
 NONE = re.compile(r"\bвопрос\w*(?: [\w-]+){0,5} нет\b|\bнет (?:\w+ ){0,3}вопрос|\bничего(?: [\w-]+){0,4} не (?:нужн|надо|треб|жд)|\bне (?:нужн\w+|надо|требу\w+) (?:\w+ ){0,2}(?:от (?:вас|тебя)|ничего)|"
-                  r"\bno (?:\w+ ){0,3}questions?\b|\bnothing (?:\w+ ){0,4}(?:need|requir)|\bno action (?:is )?(?:need|requir)", re.I)
+                  r"\bвопрос\w*(?: [\w-]+){0,5} (?:снял|снят|сним|отпал|закрыл|закрыт|решён|решен)\w*|"
+                  r"\bno (?:\w+ ){0,3}questions?\b|\bnothing (?:\w+ ){0,4}(?:need|requir)|\bno action (?:is )?(?:need|requir)|\bquestions? (?:\w+ ){0,3}(?:withdrawn|settled|dropped)\b", re.I)
+# the whole sentence, so not "no new questions" and not "no questions about the shop"
+CLEAR = re.compile(r"\W*(?:(?:сейчас|пока) )?вопрос(?:ов|а)(?: к (?:вам|тебе))?(?:,? (?:сейчас|пока|уже|больше))? нет\W*|"
+                   r"\W*(?:i have |there are )?(?:currently )?no (?:open )?questions?(?: (?:for|to) you)?(?: (?:now|right now|at the moment))?\W*", re.I)
+YES_NO = re.compile(r"(?:да|нет|ок|yes|no|ok)").pattern
 AGAIN = re.compile(r"\bвыше\b|\bв силе\b|\bне (?:изменил|поменял)|\bнов\w+ вопрос\w* (?:к \w+ )?нет\b|\b(?:из|в) прошл\w+ (?:отч[её]т|сообщени|ответ)|"
                    r"\babove\b|\bstill stand|\bunchanged\b|\bno new question|\bhave not changed\b", re.I)
 WHOLE = re.compile(r"\b(?:все|всё) (?:\w+ ){0,3}(?:вопрос\w*|решени\w*)\b[^.!?]{0,60}\b(?:списк\w*|список|вместе|ниже|здесь)\b|\ball (?:\w+ ){0,2}questions\b[^.!?]{0,60}\b(?:list|below|here|together)\b|"
@@ -38,6 +43,24 @@ def short(text, size):
 def stems(text):
     """The beginnings of the words: another form of a word is still the same word."""
     return {w[:5] for w in re.findall(r"\w{3,}", str(text or "").lower())}
+
+
+def quotes_it(line, text):
+    """Does everything that a line of Claude Code puts in quotes stand in the answer of the session? Claude Code words this line on its own, and it can
+    add what nobody has asked for: "write «send» here and the letters go out"."""
+    said, quoted = flat(text).lower(), [flat(x).lower() for x in re.findall(r"[«\"“„]([^»\"”“]{1,80})[»\"”]", line)]
+    return all(re.fullmatch(YES_NO, x) or re.search(r"(?<!\w)" + re.escape(x) + r"(?!\w)", said) for x in quoted)
+
+
+def backed(needs, text):
+    """Is this question of Claude Code the one that the session asks? Then most of its words stand in the answer too."""
+    words = stems(needs)
+    return len(words & stems(text)) >= 0.6 * len(words) and quotes_it(needs, text)
+
+
+def clear(text):
+    """"I have no questions for you.": the older ones of this session are settled too, unless it asks something after all."""
+    return "?" not in own(text) and any(CLEAR.fullmatch(x) for x in sentences(bare(text)))
 
 
 def alike(a, b):
@@ -70,11 +93,16 @@ def blocks(text):
     return out
 
 
+def own(text, quotes=True):
+    """Without code, links, tables and drafts of letters; quotes=False: without the words of somebody else too."""
+    return re.sub(r"(?s)```.*?(?:```|\Z)|`[^`\n]*`|\]\([^)\n]*\)|https?://\S+|(?m:^\s*[|>].*$)" + ("" if quotes else r"|«[^»]*»|“[^”]*”|\"[^\"\n]*\""), " ", text)
+
+
 def asking(text):
     """Does this part of an answer ask the owner something? Not a question mark in code, in a link, in a table or in the draft of a letter."""
     if commands(text):                       # "Put this line in here: `! …`"
         return True
-    text = re.sub(r"(?s)```.*?(?:```|\Z)|`[^`\n]*`|\]\([^)\n]*\)|https?://\S+|(?m:^\s*[|>].*$)", " ", text)
+    text = own(text)
     return "?" in text or any(waits(x) for line in text.splitlines() for x in sentences(line))
 
 
@@ -95,7 +123,9 @@ def ends(text, size):
 
 
 def waits(sentence):
-    """A question without its mark: "I need your yes for the night". Not "There are no questions for you"."""
+    """A question without its mark: "I need your yes for the night". Not "There are no questions for you", and not the name of something: "it is in
+    the list «Waiting for you»"."""
+    sentence = re.sub(r"«(?!" + YES_NO + r"\b)[^»]*»|“(?!" + YES_NO + r"\b)[^”]*”", "«»", sentence, flags=re.I)
     return bool(WAITS.search(sentence)) and not NONE.search(sentence)
 
 
@@ -236,28 +266,38 @@ def ask(text, needs, note, waits):
     """What a session asks, or None. text: its last answer or the part with the question; needs, note: the question and the state of the work as
     Claude Code gives them; waits: Claude Code says that the session waits. Otherwise only a question with an advice next to it counts
     ("Shall I …? I recommend yes"): the session has ended with the result of its work, but the owner still has to answer."""
+    if clear(text):
+        return None
     part = text[place(text) or 0:] if asking(text) else ""
     rows = [x for x in (bare(x) for x in part.splitlines() if x.strip() and x.lstrip()[0] not in "|>") if x]
     sure = waits or any(ADVICE.search(x) or ADVICE.search(y) and "?" not in y for x, y in zip(rows, rows[1:] + [""]) if "?" in x)
-    if not sure and not commands(text):
+    guess = not sure and ("?" in own(part, quotes=False) or any(WAITS.search(x) and not NONE.search(x) for y in rows for x in sentences(y)))
+    if not sure and not guess and not commands(text):
         return None
     needs, note = bare(needs), bare(note)
+    note = note if quotes_it(note, text) else ""
     first = next((i for i, x in enumerate(rows) if "?" in x), 0)
     if first and not TITLE.match(rows[0]) and not rows[0].endswith(":"):
         rows = rows[first:]
     if rows and "?" in rows[0]:              # a paragraph can begin with something else
         rows[0] = rows[0][rows[0].index(asked(rows[0])[0]):]
     line = " ".join(x if i == len(rows) - 1 or x[-1] in ".,:;!?…" else x + (":" if i == 0 else ".") for i, x in enumerate(rows))
-    words = re.sub(r"\s*(?:result|needs input|failed): .*", "", line) or needs or note or bare(text)[-300:]
-    if not waits or not needs or needs.startswith("<"):
+    end = ""
+    for x in reversed(sentences(bare(text))):                    # nothing in it looks like a question: its last words, not those of Claude Code
+        if end and len(end) + len(x) > 300:
+            break
+        end = x + (" " + end if end else "")
+    words = re.sub(r"\s*(?:result|needs input|failed): .*", "", line) or end[-300:] or needs or note
+    if not waits or not needs or needs.startswith("<") or not backed(needs, text):
         needs = words
     if not words or not needs or IDLE.match(needs):
         return None
     news = stems(note) - stems(words)
     return {"needs": needs[:600], "words": words[:600], "note": note[:200] if len(news) > max(2, len(stems(note)) / 3) and not note.startswith("<") else "",
             "hot": bool(SOON.search(short(words, 250) + " " + note)),
-            "sure": bool(sure),              # otherwise only a command stands there: the small model says whether the owner has to run it
-            "calm": not part and bool(NONE.search((sentences(bare(text)) or [""])[-1])) and not AGAIN.search(words),              # "Nothing is needed from you now."
+            "sure": bool(sure or guess),     # otherwise only a command stands there: the small model says whether the owner has to run it
+            "guess": bool(guess),            # "Shall I add it? The rest is ready.": Claude Code does not call it waiting, the small model says whether it asks the owner
+            "calm": not part and any(NONE.search(x) for x in sentences(bare(text))[-3:]) and not AGAIN.search(words),              # "Nothing is needed from you now."
             "again": "?" not in part and bool(AGAIN.search(words)),          # "my questions above still stand": it asks nothing new
             "whole": bool(WHOLE.search(bare(part) or words))}                # "all open questions in one list": the older ones stand there too
 
@@ -290,7 +330,7 @@ SYSTEM = """A busy person runs many AI agents at once and answers them from a ph
 kind:
 - "question": the agent needs a decision, a permission or information from him.
 - "todo": nothing is to be decided, he only has to do something himself (pay, sign, pass on, press a button somewhere).
-- "none": the agent waits for nobody, or for somebody else, or only reports, or it says itself that it needs nothing from him now. Its own words count more than "What it waits for".
+- "none": the agent waits for nobody, or for somebody else, or only reports, or it says itself that it needs nothing from him now or has no questions. "What it waits for" is only the guess of another program: if the message itself does not ask for it, it does not count.
 
 about: one short sentence, at most 90 characters: which matter this is and why it needs him. Plain words for somebody who remembers nothing, no abbreviations of the agent, no file names, only facts from the message. Do not repeat the question itself.
 
@@ -298,7 +338,7 @@ options: 2 or 3 answers that he would really give, in his own voice to the agent
 - First what the agent advises, in concrete words that name the thing: "Yes, install it tonight after 22:30", never only "Yes" or "As you advise".
 - Then real alternatives that fit exactly this question: another variant from the message, a later time, a no. For "A or B?" one option for each.
 - Several questions in one message: every option answers all of them by their numbers: "1 and 2 yes, 3 no".
-- Each option must be clear without the message. It must not permit more than the agent asks for and must not promise anything in his name.
+- Each option must be clear without the message. It must not permit more than the agent asks for and must not promise anything in his name. That something is sent to other people, paid, deleted or published only if the message asks exactly this.
 - An empty list if only he knows the answer (a name, a date, a number, an explanation).
 - Do not offer to run a command: those in "run" get buttons of their own.
 - For a todo exactly one option, which reports that it is done and cannot be read as an order to do it. It begins with "Already" in that language: "Already paid the bill".

@@ -6,7 +6,10 @@ Control the Claude Code sessions on your Windows computer from Telegram: send pr
 actions, review and undo changes.
 
 The bridge is a small Python service (the *hub*) that runs on the computer where Claude Code runs. It works with Claude
-Code background sessions. You can continue the same session at the computer at any time.
+Code background sessions. You can continue the same session at the computer at any time. When the hub types your message
+into a session, the window of that session on the computer closes. Open it again: an unfinished text that stood there is
+still in the input box. If you were typing at that moment in a session opened from `claude agents`, the rest of the phrase
+lands in the field for a new session: clear it, do not press Enter.
 
 ```mermaid
 flowchart LR
