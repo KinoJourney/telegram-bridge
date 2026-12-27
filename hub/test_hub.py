@@ -2899,6 +2899,182 @@ class T(unittest.TestCase):
         self.assertIn("I do not know", h.told())
         self.assertEqual(ln["sound"], "need")
 
+    def view_hub(self, env="", rows=("s",)):
+        """h.turn(entries of the journal) -> the messages that come of them."""
+        import json
+        h = self.owner_hub(env, rows)
+        h.path, ln = os.path.join(h.base, "t.jsonl"), h.st["links"]["s"]
+        h.transcript = lambda sid: h.path
+
+        def turn(*rows, sid="s"):
+            n = len(h.st["outbox"])
+            with open(h.path, "a", encoding="utf-8") as f:
+                f.write("".join(json.dumps(dict(r, timestamp=hub.stamp())) + "\n" for r in rows))
+            h.pump(sid, h.st["links"][sid])
+            return [x["md"] for x in h.st["outbox"][n:]]
+        ln.update(offset=0, since="")
+        h.turn = turn
+        return h, ln
+
+    @staticmethod
+    def part(reason, **block):
+        return {"type": "assistant", "message": {"stop_reason": reason, "content": [block]}}
+
+    def test_view(self):
+        part = self.part
+        steps = [part("tool_use", type="thinking", thinking="I look"), part("tool_use", type="text", text="Step 1"), part("tool_use", type="text", text="Step 2 </details>"),
+                 {"type": "system", "subtype": "away_summary", "content": "a retelling"}]
+        done = lambda text="Done.": part("end_turn", type="text", text=text)
+        h, ln = self.view_hub()
+        self.assertEqual(len(h.turn(*steps)), 4)             # everything is the default
+        h.send(text="/view brief")
+        self.assertEqual((ln["view"], h.view_of(None)), ("brief", "all"))
+        self.assertEqual(h.turn(*steps), [])
+        self.assertIn("💭 Step 2", hub.status_text(EN, h.live["s"]))
+        n = len(h.st["outbox"])
+        got = h.turn(done("All is done."))
+        self.assertEqual((len(got), got[1]), (2, "All is done."))
+        self.assertRegex(got[0], r"(?s)^<details><summary>Steps: 2</summary>.*Step 1.*Step 2 \n*</details>$")
+        self.assertTrue(h.st["outbox"][n]["silent"])
+        self.assertEqual(h.turn(done("Good.")), ["Good."])
+        got = h.turn(*[part("tool_use", type="text", text="Шаг %d " % i + "ы" * 180) for i in range(90)], done())
+        self.assertEqual((len(got), [x in got[0] for x in ("Steps: 90", "…\n\nШаг", "Шаг 89", "</details>")]), (2, [True] * 4))     # never cut in two
+        h.send(text="/view answers")
+        self.assertEqual(h.turn(*steps), [])
+        self.assertNotIn("💭", hub.status_text(EN, h.live["s"]))
+        self.assertIn("Working", hub.status_text(EN, h.live["s"]))
+        self.assertEqual(h.turn(done()), ["Done."])
+
+    def test_view_and_what_is_no_answer(self):
+        peer = {"type": "user", "origin": {"kind": "peer", "name": "two", "from": "adr", "body": "a letter"}, "message": {"content": "x"}}
+        rows = [peer, self.part("tool_use", type="tool_use", name="SendMessage", input={"to": "adr", "message": "a reply"}),
+                {"type": "user", "message": {"content": "typed on the computer"}}]
+        asked = [{"type": "user", "message": {"content": "<bash-input>dir</bash-input>"}},
+                 {"type": "user", "message": {"content": "<bash-stdout>a file</bash-stdout><bash-stderr></bash-stderr>"}},
+                 {"type": "system", "content": "<local-command-stdout>the context</local-command-stdout>"},
+                 dict(self.part("stop_sequence", type="text", text="API Error: bad request"), isApiErrorMessage=True)]
+        for view, want in (("all", ["📨 From", "📤 To", "> 💻"]), ("brief", ["<details><summary>📨 two", "> 💻"]), ("answers", [])):
+            h, ln = self.view_hub()
+            h.set_view(view)
+            got = h.turn(*rows)
+            self.assertEqual((len(got), [g.startswith(w) for g, w in zip(got, want)]), (len(want), [True] * len(want)), (view, got))
+            self.assertEqual(h.st["peers"]["adr"], "two")
+            ln["sent"] = ["! dir"]
+            got = h.turn(*asked)
+            self.assertEqual((len(got), "a file" in got[0], "the context" in got[1], "API Error" in got[2]), (3, True, True, True), view)
+
+    def test_view_and_the_end_of_a_workflow(self):
+        import json
+        from unittest import mock
+        for view, status, want in (("brief", "completed", 1), ("answers", "completed", 0), ("answers", "failed", 1)):
+            h, ln = self.view_hub()
+            h.set_view(view)
+            path = os.path.join(h.base, "f.json")
+            with open(path, "w") as f:
+                json.dump({"status": status}, f)
+            h.agents["s"] = ([{"id": "f", "name": "check"}], [])
+            with mock.patch.object(hub, "running_agents", lambda sid: ([], [])), mock.patch.object(hub.glob, "glob", lambda *a, **k: [path]):
+                h.watch_agents("s", ln)
+            self.assertEqual(len(h.st["outbox"]), want, (view, status))
+
+    def test_view_changes_in_the_middle_of_work(self):
+        step = lambda n: self.part("tool_use", type="text", text="Step %d" % n)
+        think, done = self.part("tool_use", type="thinking", thinking="I look"), self.part("end_turn", type="text", text="Done.")
+        h, ln = self.view_hub()
+        h.set_view("brief")
+        h.turn(step(1), step(2))
+        h.set_view("all", "s")
+        got = h.turn(think, step(3), done)                   # what was collected comes once and before the newer ones
+        self.assertEqual((len(got), "Step 1" in got[0] and "Step 2" in got[0], got[1:]), (4, True, ["💭 *I look*", "Step 3", "Done."]))
+        h.set_view("same", "s")
+        self.assertNotIn("view", ln)
+        h.turn(think, step(4))
+        h.set_view("answers")
+        self.assertNotIn("💭", hub.status_text(EN, h.live["s"]))
+        self.assertEqual(h.turn(step(5)), [])
+        h.set_view("brief")
+        got = h.turn(step(6), done)
+        self.assertEqual((len(got), [x in got[0] for x in ("Step 4", "Step 5", "Step 6")]), (2, [False, False, True]))
+        h.turn(step(7))
+        h.set_view("brief", "s")                             # the same view again: nothing is thrown away
+        self.assertIn("Step 7", h.turn(done)[0])
+
+    def test_view_is_kept_and_each_session_can_have_its_own(self):
+        h, ln = self.view_hub(rows=("s", "t"))
+        self.assertEqual([h.set_view(*a) for a in (("nonsense",), ("same",), ("brief", "no such"), ("answers",), ("brief", "s"))], [False] * 3 + [True] * 2)
+        self.assertEqual(len(h.st["outbox"]), 0)             # it writes nothing by itself
+        again = hub.Hub(h.base)
+        self.addCleanup(hub.HUBS.remove, again)
+        fresh = again.link("t", "new", topic=8)
+        self.assertEqual((again.view_of(7), again.view_of(fresh["topic"]), again.view_of(None)), ("brief", "answers", "answers"))
+
+    def test_view_menu(self):
+        for env in ("", "HUB_LAYOUT=single\n"):
+            h, ln = self.view_hub(env)
+            topic = ln["topic"]
+            if env:
+                h.st["cur"] = topic
+            place = {} if env else {"thread": topic}
+            for word, want in (("всё", "all"), ("Коротко", "brief"), ("ответы", "answers"), ("только ответы", "answers")):
+                h.send(text="/view " + word, **place)
+                self.assertEqual((ln["view"], h.st["view"]), (want, "all"), word)
+            h.send(text="/view как у всех", **place)
+            self.assertNotIn("view", ln)
+            h.send(text="/view", **place)
+            x = h.st["outbox"][-1]
+            keys = [b for row in x["kb"] for b in row]
+            self.assertEqual([b["callback_data"] for b in keys], ["vw:%d:%s" % (topic, k) for k in ("all", "brief", "answers", "same")] + ["vw:0:menu"])
+            self.assertEqual([b["text"][:1] for b in keys].count("✓"), 1)
+            self.assertTrue(all(EN(t) in x["md"] for v in hub.VIEWS.values() for t in v))
+            tap = lambda data: h.on_callback({"from": {"id": 1}, "data": data})
+            tap(keys[1]["callback_data"])
+            self.assertEqual((ln["view"], h.st["view"]), ("brief", "all"))
+            tap("vw:0:menu")
+            self.assertEqual([b["callback_data"] for row in h.st["outbox"][-1]["kb"] for b in row], ["vw:0:all", "vw:0:brief", "vw:0:answers"])
+            tap("vw:0:answers")
+            self.assertEqual((ln["view"], h.st["view"]), ("brief", "answers"))
+        h, ln = self.view_hub()
+        h.send(text="/view коротко", thread=None)            # the general chat: for all
+        self.assertEqual((h.st["view"], "view" in ln), ("brief", False))
+
+    def test_view_with_a_lost_journal(self):
+        for view, want in (("all", ["on the way", "The end."]), ("brief", ["<details>", "The end."]), ("answers", ["The end."])):
+            h, ln = self.view_hub()
+            h.set_view(view)
+            ln["lost"] = {"at": 0, "shown": "", "wait": True}
+            h.live["s"] = dict(hub.new_live(), journal={"calls": {}, "texts": ["on the way"], "used": [], "over": []})
+            h.console = lambda sid, rows=200: type("C", (), {"__enter__": lambda c: c, "__exit__": lambda c, *a: None, "wait": lambda c, test, sec: None,
+                                                             "text": lambda c, own=False: "● The end.\n\n✻ Worked for 3s · done\n" + "─" * 30 + "\n❯ "})()
+            h.refresh()
+            h.lost_journal("s", ln)
+            got = [x["md"] for x in h.st["outbox"]]
+            self.assertEqual((len(got), [g.startswith(w) for g, w in zip(got, want)]), (len(want), [True] * len(want)), (view, got))
+
+    def test_view_explains_a_question(self):
+        """In short: the steps folded, the last words as they are. Only answers: just the words right before a question, they belong to it."""
+        import json
+        for view, waiting, asks in (("brief", "input needed", "Which copy shall I delete?"), ("brief", "permission prompt", "asks for permission"),
+                                    ("answers", "input needed", "Which copy shall I delete?"), ("answers", "permission prompt", "asks for permission")):
+            h = self.owner_hub()
+            ln, path = h.st["links"]["s"], os.path.join(h.base, "t.jsonl")
+            h.transcript = lambda sid: path
+            h.tail, h.job, h.card = lambda sid, size=0: rows.encode().splitlines(), lambda sid: {"needs": "x"}, lambda *a: None
+            ln.update(offset=0, since="", view=view)
+            tool = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": asks, "options": [{"label": "A"}, {"label": "B"}]}]}}
+            why = "Copy B is empty. " * 300 + "The end."
+            blocks = [{"type": "text", "text": "Step 1"}, {"type": "text", "text": why}] + [tool if waiting == "input needed" else {"type": "tool_use", "id": "t2", "name": "Bash", "input": {}}]
+            rows = "".join(json.dumps({"type": "assistant", "timestamp": hub.stamp(), "message": {"stop_reason": "tool_use", "content": [b]}}) + "\n" for b in blocks)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(rows)
+            h.rows["s"].update(pid=1, status="waiting", waitingFor=waiting)
+            h.sync()
+            h.sync()
+            got = [x["md"] for x in h.st["outbox"]]
+            self.assertIn(asks, got.pop())
+            if view == "brief":
+                self.assertIn("Step 1", got.pop(0))
+            self.assertEqual(got, [why] if view == "brief" or waiting == "input needed" else [])
+
     def test_unreachable_service_is_reported_once(self):
         for state, want in (("reachable", 0), ("unreachable (connect EPERM)", 1)):
             h = self.owner_hub()

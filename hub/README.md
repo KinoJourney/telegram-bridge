@@ -16,6 +16,7 @@ see the [main page](../README.md).
 | `/model`, `/effort`, `/mode` | Settings of this session. Outside topics, or right after `/new` in one chat: settings for new sessions |
 | `/window 250k` | Context size at which Claude Code compacts the talk: from `100k` to `1m`, or `auto`. For this session only |
 | `/sound` | Sound of notifications for this session or for all: `all`, `need` (only questions, permission requests and warnings) or `off` |
+| `/view` | What comes between the answers: `all`, `brief` or `answers`. In a topic for this session, in the general chat for all. See [How it behaves](#how-it-behaves) |
 | `/bypass`, `/bypass off` | Full access without questions, and back to `HUB_PERMISSION_MODE` |
 | `/rename name` | Rename the session. In the topics layout you can also rename the topic |
 | `/fork [text]` | New session with the same memory |
@@ -42,6 +43,15 @@ types it once. If that does not work, it says so and never repeats it by itself:
 - **Permission requests** offer: allow once, deny, full access until cancelled. The buttons act only on the request that is
   shown and disappear when it is closed.
 - **Progress.** The status line shows tools, subagents and workflow phases. Thinking summaries (💭) arrive without sound.
+- **What comes between the answers** is your choice, `/view`:
+  - `all` (at first): every thought, every step and every letter between sessions is a message of its own, without sound.
+  - `brief`: while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps ("Steps: 5"), without
+    sound. Letters from other sessions are folded too.
+  - `answers`: nothing comes, neither thoughts, steps and letters nor what was typed on the computer, and the status line shows only the tools and the time.
+
+  Answers, questions, permission requests, warnings and errors, files and the output of your own commands come in every view, and so do the words that the
+  session says right before a question. A change in the middle of work loses nothing and repeats nothing: after `brief` → `all` the collected steps
+  come before the next message, after a change to `answers` they are dropped. "As for all sessions" takes the setting of one session back.
 - **Stop** cancels everything that you have sent before it and the session has not begun: texts, files, answers from buttons. The bot shows what
   already waited inside the session, also what was typed there on the computer, with a button to pass it on after all.
 - **Messages between sessions** are shown in both topics with a link to the other one.

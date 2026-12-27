@@ -72,6 +72,10 @@ LOG_BYTES = 2_000_000
 GROUP_SESSION = N("⚠️ This is a session of a group: the members see its answers. I do not connect it to the private chat.")
 FORK = N(" · fork")        # at the end of a session name
 SOUNDS = {"all": N("🔔 Everything as usual"), "need": N("🔕 Only when I am needed"), "off": N("🔇 No sound at all")}
+VIEWS = {"all": (N("📜 Everything"), N("every thought, step and letter between sessions comes as a message of its own.")),
+         "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps.")),
+         "answers": (N("💬 Only answers"), N("nothing comes between the answers, and the status line shows no thoughts."))}
+VIEW_WORDS = {"all": re.compile("вс[её]"), "brief": re.compile("коротко|кратко|short"), "answers": re.compile("ответы|только"), "same": re.compile("как")}
 DISK_GB = (1, 5)          # warn when less is free
 RUN_S = 60                # a command from a button runs within this time or not at all
 STALE_S = 7200            # an answer that has not left for so long is asked about again: 47 sleeping sessions wake up in an hour and a half
@@ -334,7 +338,7 @@ def track(lv, d):
 
 
 def status_text(t, lv, now=None):
-    now, out = now or time.time(), []
+    now, out = now or time.time(), ["💭 " + lv["now"]] if lv.get("now") else []
     for st in lv["steps"][-5:]:
         if st["end"]:
             out.append("%s %s · %s" % ("❌" if st["err"] else "✅", st["line"], dur(t, st["end"] - st["at"])))
@@ -1024,7 +1028,7 @@ class Hub(Groups):
         self.st, damaged = self.load()
         for key, val in (("offset", 0), ("known", None), ("links", {}), ("topic_names", {}), ("outbox", []), ("work", []),
                          ("defaults", {}), ("replaced", []), ("peers", {}), ("alerts", {}), ("places", {}), ("cur", None), ("msgs", {}),
-                         ("sound", "all")):
+                         ("sound", "all"), ("view", "all")):
             self.st.setdefault(key, val)
         self.digest_init()
         for ln in self.st["links"].values():
@@ -1354,6 +1358,73 @@ class Hub(Groups):
         """all; need: only questions, permissions and warnings; off."""
         return ((self.by_topic(topic)[1] if topic else None) or {}).get("sound") or self.st["sound"]
 
+    def view_of(self, topic):
+        """One of VIEWS. all: every thought, step and letter is a message. brief: thoughts stand in the status line, the steps come folded before the
+        answer. answers: nothing between the answers."""
+        return ((self.by_topic(topic)[1] if topic else None) or {}).get("view") or self.st["view"]
+
+    def set_view(self, val, sid=None):
+        """One of VIEWS, or "same": as for all sessions. sid: for this session, else for all that have no setting of their own. No message about it.
+        -> is it a value that fits"""
+        with self.lock:
+            links = self.st["links"]
+            if sid and sid not in links or val not in VIEWS and not (sid and val == "same"):
+                return False
+            was = {s: self.view_of(ln["topic"]) for s, ln in links.items()}
+            if val == "same":
+                links[sid].pop("view", None)
+            else:
+                (links[sid] if sid else self.st)["view"] = val
+            for s, ln in links.items():
+                now = self.view_of(ln["topic"])
+                if now != was[s]:
+                    self.live.get(s, {}).pop("now", None)
+                    if "answers" in (now, was[s]):       # what was kept for the folded message is not wanted, or was not
+                        ln.pop("steps", None)
+            self.save()
+        return True
+
+    def choose_view(self, topic, val=""):
+        """/view: for the session of the topic, or for all sessions that have no setting of their own."""
+        sid, ln = self.by_topic(topic) if topic else (None, None)
+        done = self.set_view(next((k for k, words in VIEW_WORDS.items() if words.fullmatch(val)), val), sid)
+        now, own = self.view_of(topic), bool(ln and ln.get("view"))
+        if done:
+            return self.say(topic, "%s — %s.\n\n%s" % (self.t(VIEWS[now][0]), self.t("for this session") if own else self.t("for all sessions"), self.t(VIEWS[now][1])),
+                            silent=True)
+        kb = [[{"text": ("✓ " if k == now and (own or not ln) else "") + self.t(v[0]), "callback_data": "vw:%d:%s" % (topic if ln else 0, k)}] for k, v in VIEWS.items()]
+        if ln:
+            kb += [[{"text": ("" if own else "✓ ") + self.t("As for all sessions"), "callback_data": "vw:%d:same" % topic}],
+                   [{"text": self.t("Set for all sessions…"), "callback_data": "vw:0:menu"}]]
+        return self.say(topic, self.t("**What comes between the answers** %s\n\nNow: %s\n\n%s\n\nAnswers, questions, permission requests, warnings, files and what you "
+                                      "have asked for yourself always come.") % (
+            self.t("for this session") if ln else self.t("for all sessions"), self.t(VIEWS[now][0]),
+            "\n".join("- **%s**: %s" % (self.t(a), self.t(b)) for a, b in VIEWS.values())), buttons=kb, silent=True)
+
+    def show_steps(self, ln):
+        """What the session has said on the way, as one folded message."""
+        steps, text = ln.pop("steps", None) or [], ""
+        if self.view_of(ln["topic"]) == "answers":           # kept for a question only, see show_reason()
+            return
+        for x in reversed(steps):
+            x = x if len(x) <= 3000 else x[:3000] + "…"
+            if size(x + text) > RICH_BYTES - 1000:           # one message, or its fold is cut in two
+                text = "…\n\n" + text
+                break
+            text = x + ("\n\n" + text if text else "")
+        if text:
+            text = "<details><summary>%s</summary>\n\n%s\n\n</details>" % (self.t("Steps: %d") % len(steps), re.sub(r"</?(?:details|summary)>", "", text))
+            self.say(ln["topic"], text, silent=True)
+
+    def show_reason(self, sid, ln):
+        """The session waits for him in the middle of its work: what it has said last explains the question, so it is not folded. With answers only
+        these are the words right before the question, see pump()."""
+        if ln.get("steps"):
+            last = ln["steps"].pop()
+            self.show_steps(ln)
+            self.live.setdefault(sid, new_live()).pop("now", None)
+            self.say(ln["topic"], last, silent=True)
+
     def choose_sound(self, topic, val=""):
         """/sound: for the session of the topic, or for all sessions that have no setting of their own."""
         _, ln = self.by_topic(topic) if topic else (None, None)
@@ -1612,6 +1683,8 @@ class Hub(Groups):
                 with open(end[0], encoding="utf-8") as h:
                     d = json.load(h)
             except (IndexError, OSError, ValueError):
+                continue
+            if d.get("status") == "completed" and self.view_of(ln["topic"]) == "answers":
                 continue
             self.say(ln["topic"], self.t("%s Workflow **%s**: %s · agents: %s · %s · %dk tokens") % (
                 "🧩" if d.get("status") == "completed" else "⚠️", f["name"],
@@ -4421,6 +4494,8 @@ class Hub(Groups):
             return self.choose(topic, cmd[1:], arg)
         if cmd == "/sound":
             return self.choose_sound(topic, arg.lower())
+        if cmd == "/view":
+            return self.choose_view(topic, arg.lower())
         if cmd in ("/rename", "/fork"):
             if not sid:
                 return self.say(topic, self.no_session())
@@ -4587,6 +4662,9 @@ class Hub(Groups):
         if act == "que":
             what, topic, *key = rest.split(":")
             return self.on_queue_button(what, int(topic), *key)
+        if act == "vw":
+            topic, val = rest.split(":", 1)
+            return self.choose_view(int(topic) or None, val)
         if act == "snd":
             topic, val = rest.split(":", 1)
             return self.choose_sound(int(topic) or None, "" if val == "menu" else val)
@@ -4810,7 +4888,9 @@ class Hub(Groups):
                 "rewind may be lost. New settings will wait. To be safe, ask it to save the state of its work to a file."))
         texts, j["texts"] = j["texts"], []
         for x in texts:
-            if x != ln["lost"]["shown"]:
+            if x != ln["lost"]["shown"] and self.view_of(ln["topic"]) != "all":
+                ln["steps"] = (ln.get("steps") or [])[-99:] + [x]
+            elif x != ln["lost"]["shown"]:
                 self.say(ln["topic"], x, silent=True)
                 ln["lost"]["shown"] = x
         if is_busy(row):
@@ -4822,6 +4902,7 @@ class Hub(Groups):
                 x = screen_answer(c.text())
             if x and x != ln["lost"]["shown"]:
                 ln["lost"]["shown"] = x
+                self.show_steps(ln)
                 self.say(ln["topic"], x, silent=self.sound_of(ln["topic"]) != "all")
         if texts:
             self.live[sid]["draft"] = 0      # the messages have replaced the draft on the screen
@@ -4867,8 +4948,29 @@ class Hub(Groups):
             for e in events:
                 if (e[0] in ("tool", "think", "user", "peer") or e[0] == "text" and not e[2]) and unix(entry.get("timestamp")) > (ln.get("final") or {}).get("at", 1e12):
                     ln["final"]["next"] = True
+                view = self.view_of(ln["topic"])
+                if view == "answers" and e[0] == "tool" and not e[1].startswith("⚙️ AskUserQuestion"):
+                    ln.pop("steps", None)    # the words before it explain no question
                 if e[0] == "tool" or self.quiet(ln["topic"]) and not (e[0] == "text" and e[2]):
                     continue                 # tools are shown in the status line
+                if view != "all" and (e[0] in ("think", "note") or e[0] == "text" and not e[2]):
+                    if view == "brief" and e[0] != "note":       # it stands in the status line until the next one
+                        lv["now"] = " ".join(redact(e[1]).replace("*", "").split())[:300]
+                    if e[0] == "text":       # answers: only the last words, a question may follow
+                        ln["steps"] = ((ln.get("steps") or [])[-99:] if view == "brief" else []) + [e[1]]
+                    continue
+                if view != "all" and e[0] == "sent":
+                    continue                 # it stands in the topic of the other session
+                if view != "all" and e[0] == "peer":
+                    self.st["peers"] = dict(list(self.st["peers"].items())[-300:], **{e[2]: e[1]})
+                    if view == "answers":
+                        continue
+                    letter = "<details><summary>📨 %s: %s</summary>\n\n%s\n\n</details>" % (md(e[1]), md(questions.short(e[-1], 80)), quote(e[-1], rich=True))
+                    self.say(ln["topic"], letter, silent=True)
+                    continue
+                if view == "all" or e[0] in ("user", "text"):
+                    lv.pop("now", None)
+                    self.show_steps(ln)      # nothing in the full view, except what was collected before the change
                 if e[0] in ("peer", "sent"):
                     if e[0] == "peer":
                         self.st["peers"] = dict(list(self.st["peers"].items())[-300:], **{e[2]: e[1]})       # address -> name, for the replies
@@ -4907,7 +5009,7 @@ class Hub(Groups):
                         ln["dropped"] = None
                     if e[1] in ln["sent"]:
                         ln["sent"].remove(e[1])
-                    else:
+                    elif view != "answers":
                         self.say(ln["topic"], quote("💻 " + e[1], 600), silent=True)
                 else:
                     if e[2]:
@@ -5016,6 +5118,8 @@ class Hub(Groups):
                 if tid and not ln["ask"] and not late:
                     self.ask(sid, ln, tid, qs)
                 need, key = (None, None) if tid else self.need(sid, r)
+        if tid or need:
+            self.show_reason(sid, ln)
                 if (ln.get("perm") or {}).get("key") != key:
                     self.close_permission(ln)
                 if need and key != ln["asked"]:
@@ -5134,6 +5238,7 @@ class Hub(Groups):
             {"command": "mode", "description": self.t("Permission mode")},
             {"command": "window", "description": self.t("Context size: 250k, 1m…")},
             {"command": "sound", "description": self.t("Sound of notifications")},
+            {"command": "view", "description": self.t("What comes between the answers")},
             {"command": "rename", "description": self.t("Rename the session") if self.single else self.t("Rename the session and the topic")},
             {"command": "fork", "description": self.t("Continue with the same memory in a new session") if self.single else
              self.t("Continue with the same memory in a new topic")},
