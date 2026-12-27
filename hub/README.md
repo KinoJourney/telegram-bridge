@@ -47,7 +47,7 @@ types it once. If that does not work, it says so and never repeats it by itself:
 - **What comes between the answers** is your choice, `/view`:
   - `all` (at first): every thought, every step and every letter between sessions is a message of its own, without sound.
   - `brief`: while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps ("Steps: 5"), without
-    sound. What the session writes to other sessions stands there too; a letter that it gets comes as a message.
+    sound. What the session writes to other sessions stands there too; a letter that it gets comes as a message, between the steps before it and those after it.
   - `answers`: nothing comes, neither thoughts, steps and letters nor what was typed on the computer, and the status line shows only the tools and the time.
 
   Answers, questions, permission requests, warnings and errors, files and the output of your own commands come in every view, and so do the words that the

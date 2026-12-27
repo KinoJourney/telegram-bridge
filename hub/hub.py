@@ -5009,7 +5009,7 @@ class Hub(Groups):
                 if view == "answers" and e[0] in ("sent", "peer"):
                     self.st["peers"].update({e[2]: e[1]} if e[0] == "peer" else {})
                     continue
-                if view == "all" or e[0] in ("user", "text"):
+                if view == "all" or e[0] in ("user", "text", "peer"):        # what was before a letter stands before it
                     lv.pop("now", None)
                     self.show_steps(ln)      # nothing in the full view, except what was collected before the change
                 if e[0] in ("peer", "sent"):

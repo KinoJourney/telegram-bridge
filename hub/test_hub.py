@@ -3063,6 +3063,19 @@ class T(unittest.TestCase):
             got = h.turn(*asked)
             self.assertEqual((len(got), "a file" in got[0], "the context" in got[1], "API Error" in got[2]), (3, True, True, True), view)
 
+    def test_a_letter_stands_between_the_steps(self):
+        """Steps, letter, steps, answer: in the order in which it has happened."""
+        h, ln = self.view_hub()
+        h.set_view("brief")
+        said = lambda text: self.part("tool_use", type="text", text=text)
+        peer = {"type": "user", "origin": {"kind": "peer", "name": "two", "from": "adr", "body": "a letter"}, "message": {"content": "x"}}
+        got = h.turn(said("I look."), self.part("tool_use", type="tool_use", name="SendMessage", input={"to": "adr", "message": "a question"}), peer, said("I read it."),
+                     self.part("end_turn", type="text", text="Done."))
+        fold = "<details><summary>Steps: %d</summary>\n\n%s\n\n</details>"
+        self.assertEqual((got[0], got[1][:6], got[2:]), (fold % (2, "I look.\n\n📤 **adr**\n\n> a question"), "📨 From", [fold % (1, "I read it."), "Done."]))
+        got = h.turn(peer, self.part("end_turn", type="text", text="Read."))
+        self.assertEqual((len(got), got[0][:6], got[1]), (2, "📨 From", "Read."))             # no empty fold
+
     def test_view_and_the_end_of_a_workflow(self):
         import json
         from unittest import mock
