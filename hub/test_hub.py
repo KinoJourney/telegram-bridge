@@ -2917,6 +2917,39 @@ class T(unittest.TestCase):
             release.back()
         self.assertEqual((there(), tasks[-1]), (("two", "three"), "/ENABLE"))                 # half a change is no change
 
+    def test_release_waits_for_the_message_in_work(self):
+        """27.12.: two pictures of the owner came in the second of a restart, and of his words only half a sentence arrived."""
+        import json
+        import release
+        import tempfile
+        base, slept = tempfile.mkdtemp(), []
+        self.addCleanup(__import__("shutil").rmtree, base, True)
+        path = os.path.join(base, "state.json")
+
+        def state(**st):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(st, f)
+
+        def sleep(sec):
+            slept.append(sec)
+            if len(slept) == 5:
+                state(doing=None, work=[], asks={"mail": [{"doing": True}]})
+            if len(slept) == 8:
+                state(doing=None, work=[], asks={"mail": [{"text": "yes"}]})
+        for where, k, v in ((release.conf, "BASE", base), (release.time, "sleep", sleep)):
+            self.addCleanup(setattr, where, k, getattr(where, k))
+            setattr(where, k, v)
+        release.quiet()                      # nothing is installed yet
+        self.assertEqual(len(slept), 2)
+        slept.clear()
+        state(doing={"message": {}}, work=[])
+        release.quiet()
+        self.assertEqual(len(slept), 10)     # busy for eight seconds, then calm for three looks
+        slept[:] = [0] * 20
+        state(doing={"message": {}}, work=[])
+        release.quiet(30)                    # it hangs: the release does not wait for ever
+        self.assertEqual(len(slept), 50)
+
     def test_release_watches_the_log(self):
         import release
         import shutil
@@ -3010,19 +3043,21 @@ class T(unittest.TestCase):
         self.assertEqual(h.turn(done()), ["Done."])
 
     def test_view_and_what_is_no_answer(self):
-        peer = {"type": "user", "origin": {"kind": "peer", "name": "two", "from": "adr", "body": "a letter"}, "message": {"content": "x"}}
+        note = "\n\n<artifact-content-authored-by-others/>\nThe session that sent this message has handled Artifact content."
+        peer = {"type": "user", "origin": {"kind": "peer", "name": "two", "from": "adr", "body": "a letter" + note}, "message": {"content": "x"}}
         rows = [peer, self.part("tool_use", type="tool_use", name="SendMessage", input={"to": "adr", "message": "a reply"}),
                 {"type": "user", "message": {"content": "typed on the computer"}}]
         asked = [{"type": "user", "message": {"content": "<bash-input>dir</bash-input>"}},
                  {"type": "user", "message": {"content": "<bash-stdout>a file</bash-stdout><bash-stderr></bash-stderr>"}},
                  {"type": "system", "content": "<local-command-stdout>the context</local-command-stdout>"},
                  dict(self.part("stop_sequence", type="text", text="API Error: bad request"), isApiErrorMessage=True)]
-        for view, want in (("all", ["📨 From", "📤 To", "> 💻"]), ("brief", ["<details><summary>📨 two", "> 💻"]), ("answers", [])):
+        for view, want in (("all", ["📨 From", "📤 To", "> 💻"]), ("brief", ["<details><summary>Steps: 1</summary>\n\n📨 **two**\n\n> a letter\n\n</details>", "> 💻"]), ("answers", [])):
             h, ln = self.view_hub()
             h.set_view(view)
             got = h.turn(*rows)
             self.assertEqual((len(got), [g.startswith(w) for g, w in zip(got, want)]), (len(want), [True] * len(want)), (view, got))
             self.assertEqual(h.st["peers"]["adr"], "two")
+            self.assertNotIn("Artifact", str(got))           # a note for the model
             ln["sent"] = ["! dir"]
             got = h.turn(*asked)
             self.assertEqual((len(got), "a file" in got[0], "the context" in got[1], "API Error" in got[2]), (3, True, True, True), view)

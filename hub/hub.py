@@ -73,7 +73,8 @@ GROUP_SESSION = N("⚠️ This is a session of a group: the members see its answ
 FORK = N(" · fork")        # at the end of a session name
 SOUNDS = {"all": N("🔔 Everything as usual"), "need": N("🔕 Only when I am needed"), "off": N("🔇 No sound at all")}
 VIEWS = {"all": (N("📜 Everything"), N("every thought, step and letter between sessions comes as a message of its own.")),
-         "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps.")),
+         "brief": (N("🗂 In short"), N("while the session works, its thought stands in the status line. Before the answer comes one folded message with all steps and the letters of other "
+                                              "sessions.")),
          "answers": (N("💬 Only answers"), N("nothing comes between the answers, and the status line shows no thoughts."))}
 VIEW_WORDS = {"all": re.compile("вс[её]"), "brief": re.compile("коротко|кратко|short"), "answers": re.compile("ответы|только"), "same": re.compile("как")}
 ASKS = {"once": (N("❓ Once"), N("the buttons stand under the question in the message of the session, and it does not come again.")),
@@ -201,8 +202,9 @@ def tool_line(name, inp):
 
 
 def parse_peer(origin):
+    """A letter from another session, without the note that Claude Code puts under it for the model."""
     if isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("body"):
-        return [("peer", origin.get("name") or "", origin.get("from") or "", origin["body"].strip())]
+        return [("peer", origin.get("name") or "", origin.get("from") or "", re.sub(r"(?s)\s*<artifact-content-authored-by-others/>.*\Z", "", origin["body"]).strip())]
     return []
 
 
@@ -1451,7 +1453,7 @@ class Hub(Groups):
     def show_reason(self, sid, ln):
         """The session waits for him in the middle of its work: what it has said last explains the question, so it is not folded. With answers only
         these are the words right before the question, see pump()."""
-        if ln.get("steps"):
+        if ln.get("steps") and not ln["steps"][-1].startswith("📨"):         # a letter explains nothing
             last = ln["steps"].pop()
             self.show_steps(ln)
             self.live.setdefault(sid, new_live()).pop("now", None)
@@ -5005,10 +5007,8 @@ class Hub(Groups):
                     continue                 # it stands in the topic of the other session
                 if view != "all" and e[0] == "peer":
                     self.st["peers"] = dict(list(self.st["peers"].items())[-300:], **{e[2]: e[1]})
-                    if view == "answers":
-                        continue
-                    letter = "<details><summary>📨 %s: %s</summary>\n\n%s\n\n</details>" % (md(e[1]), md(questions.short(e[-1], 80)), quote(e[-1], rich=True))
-                    self.say(ln["topic"], letter, silent=True)
+                    if view == "brief":      # one of the steps: the answer says what has come of it
+                        ln["steps"] = (ln.get("steps") or [])[-99:] + ["📨 **%s**\n\n%s" % (md(e[1]), quote(e[-1], 1500, rich=True))]
                     continue
                 if view == "all" or e[0] in ("user", "text"):
                     lv.pop("now", None)

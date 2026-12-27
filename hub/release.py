@@ -7,6 +7,8 @@
 
 The hub then runs from a folder of its own, "app" next to its settings. So it does not change while somebody works on the code here.
 """
+import glob
+import json
 import os
 import re
 import shutil
@@ -93,11 +95,32 @@ def move(old, new):
             time.sleep(0.5)
 
 
+def quiet(seconds=60):
+    """Wait until the hub is not in the middle of a message of the owner: one that it is typing into a session would be cut in two, and the rest of it lost."""
+    calm = 0
+    for _ in range(seconds):
+        busy = False
+        for path in [os.path.join(conf.BASE, "state.json")] + glob.glob(os.path.join(glob.escape(conf.BASE), "bots", "*", "state.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    st = json.load(f)
+                busy = busy or bool(st.get("doing") or st.get("work") or any(a.get("doing") for a in (st.get("asks") or {}).get("mail") or []))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):    # it is being written
+                busy = True
+        calm = 0 if busy else calm + 1
+        if calm > 2:
+            return
+        time.sleep(1)
+
+
 def change(*moves):
     """Stop the hub, rename folders, start it. If a folder cannot be renamed, everything is as before."""
     done = []
     autostart.schtasks("/Change", "/DISABLE")            # or the task would start the hub in the middle of it
     try:
+        quiet()
         autostart.schtasks("/End")
         guard = conf.lock(wait=20)
         if not guard:
