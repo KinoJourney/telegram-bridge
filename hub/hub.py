@@ -5115,11 +5115,11 @@ class Hub(Groups):
                 if ln["ask"] and ln["ask"]["id"] != tid:
                     self.close_question(ln, self.t("Closed: it was answered on the computer, or the time is over."))
                     ln["ask"] = None
+                need, key = (None, None) if tid else self.need(sid, r)
+                if tid or need:
+                    self.show_reason(sid, ln)
                 if tid and not ln["ask"] and not late:
                     self.ask(sid, ln, tid, qs)
-                need, key = (None, None) if tid else self.need(sid, r)
-        if tid or need:
-            self.show_reason(sid, ln)
                 if (ln.get("perm") or {}).get("key") != key:
                     self.close_permission(ln)
                 if need and key != ln["asked"]:
